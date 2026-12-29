@@ -22,7 +22,8 @@ const clamp = (v, lo, hi, def) => { const n = num(v); return n === null ? def : 
 
 /* ---------- data ---------- */
 const KEY = 'gym_bitacora_v1';
-const empty = () => ({ v: 1, days: null, sessions: {}, measures: {}, goal: null, notes: '', lastBackup: 0 });
+const PROFILE = { height: null, protein: null, sleep: 7, steps: 8000, drinks: 4, cardio: 150 };
+const empty = () => ({ v: 1, days: null, sessions: {}, measures: {}, goal: null, notes: '', lastBackup: 0, log: {}, profile: Object.assign({}, PROFILE) });
 
 /* Anything read from storage or from a backup file goes through these. */
 const txt = (s, max) => String(s ?? '').slice(0, max);
@@ -34,7 +35,7 @@ function cleanEx(e) {
     id: cleanId(e.id) || newId('ex'), name: txt(e.name, 80) || 'Ejercicio', type,
     sets: Math.round(clamp(e.sets, 1, 15, 3)), lo, hi: Math.round(clamp(e.hi, lo, 500, Math.max(lo, 12))),
     rest: Math.round(clamp(e.rest, 0, 900, 90)), step: clamp(e.step, 0, 100, 2.5), max: clamp(e.max, 0, 1000, 0),
-    unit: txt(e.unit, 60), note: txt(e.note, 200)
+    unit: txt(e.unit, 60), note: txt(e.note, 200), muscle: e.muscle in MUSCLES ? e.muscle : ''
   };
 }
 function cleanDays(days) {
@@ -56,19 +57,41 @@ function cleanSessions(o) {
         sets: (Array.isArray(e.sets) ? e.sets : []).slice(0, 30).map(x => ({ kg: num(x && x.kg), reps: num(x && x.reps), done: !!(x && x.done) }))
       };
     });
-    out[s.date + '_' + day] = { date: s.date, day, dayName: txt(s.dayName, 40), deload: !!s.deload, ex, updatedAt: Number(s.updatedAt) || 0 };
+    out[s.date + '_' + day] = { date: s.date, day, dayName: txt(s.dayName, 40), deload: !!s.deload, ex, updatedAt: Number(s.updatedAt) || 0, startedAt: Number(s.startedAt) || 0, endedAt: Number(s.endedAt) || 0 };
   });
   return out;
 }
 function cleanMeasures(o) {
   const out = {};
-  Object.entries(o || {}).forEach(([d, m]) => { if (isDate(d) && m) out[d] = { waist: num(m.waist), weight: num(m.weight) }; });
+  Object.entries(o || {}).forEach(([d, m]) => {
+    if (!isDate(d) || !m) return;
+    const got = BODY.map(([k]) => [k, num(m[k])]).filter(([, v]) => v !== null);
+    if (got.length) out[d] = Object.fromEntries(got);
+  });
+  return out;
+}
+function cleanLog(o) {
+  const out = {};
+  Object.entries(o || {}).forEach(([d, l]) => {
+    if (!isDate(d) || !l) return;
+    const day = {};
+    HABITS.forEach(([k]) => { const v = num(l[k]); if (v !== null) day[k] = v; });
+    ['proteinOk', 'creatine'].forEach(k => { if (l[k]) day[k] = true; });
+    if (Object.keys(day).length) out[d] = day;
+  });
+  return out;
+}
+/* only the values that are present, so that importing does not erase the rest */
+function cleanProfile(o) {
+  const out = {};
+  Object.keys(PROFILE).forEach(k => { const v = num(o && o[k]); if (v !== null) out[k] = v; });
   return out;
 }
 function clean(o) {
   return {
     v: 1, days: cleanDays(o.days), sessions: cleanSessions(o.sessions), measures: cleanMeasures(o.measures),
-    goal: num(o.goal), notes: txt(o.notes, 6000), lastBackup: Number(o.lastBackup) || 0
+    goal: num(o.goal), notes: txt(o.notes, 6000), lastBackup: Number(o.lastBackup) || 0,
+    log: cleanLog(o.log), profile: Object.assign({}, PROFILE, cleanProfile(o.profile))
   };
 }
 
@@ -77,7 +100,12 @@ let S = empty(), saveFailed = false, unreadable = false;
   let raw = null;
   try { raw = localStorage.getItem(KEY); } catch (e) { saveFailed = true; }
   if (!raw) return;
-  try { S = clean(JSON.parse(raw)); } catch (e) { unreadable = true; }
+  try {
+    const o = JSON.parse(raw);
+    /* one-time safety copy of the data as it was before the reports update */
+    if (!o.profile) try { localStorage.setItem(KEY + '_antes', raw); } catch (e) {}
+    S = clean(o);
+  } catch (e) { unreadable = true; }
 })();
 function save() {
   if (unreadable) return;
@@ -123,7 +151,7 @@ function advise(ex, entry) {
 }
 
 /* ---------- UI state ---------- */
-let tab = 'train', date = today(), day = '', histEx = '', editing = null, openedOn = today();
+let tab = 'train', date = today(), day = '', editing = null, openedOn = today();
 function nextDay() {
   const list = days(); if (!list.length) return '';
   const past = sessions().filter(s => s.date < today() && dayById(s.day));
@@ -140,6 +168,8 @@ const cur = () => S.sessions[key()] || { date, day, dayName: dayById(day)?.name 
 function mutate(fn) {
   const d = JSON.parse(JSON.stringify(cur()));
   fn(d); d.dayName = dayById(day)?.name || d.dayName; d.updatedAt = Date.now();
+  if (!d.startedAt) d.startedAt = d.updatedAt;
+  d.endedAt = d.updatedAt;
   S.sessions[key()] = d; save();
 }
 const entryOf = (d, ex) => { const e = d.ex[ex.id] || (d.ex[ex.id] = { sets: [], pain: false }); e.name = ex.name; e.type = ex.type; return e; };
@@ -177,7 +207,7 @@ function exCard(ex) {
   if (adv) target = deload && adv.kind === 'up' ? Math.max(...done(prev.entry.sets).map(s => num(s.kg) || 0)) : adv.kg;
   if (target === null && ex.type === 'pc') target = 0;
   let h = '<section class="card ex" data-ex="' + ex.id + '"><h3>' + esc(ex.name) + '</h3>' +
-    '<p class="target">' + want + ' series de ' + ex.lo + ' a ' + ex.hi + ' · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>';
+    '<p class="target">' + want + ' series de ' + ex.lo + ' a ' + ex.hi + ' · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>' + howTo(ex);
   if (adv) {
     const cls = adv.kind === 'up' && !deload ? 'up' : (adv.kind === 'down' || adv.kind === 'pain' ? 'warn' : '');
     const arrow = deload ? '' : adv.kind === 'up' ? '▲ subiste' : adv.kind === 'down' ? '▼ bajá' : adv.kind === 'pain' ? 'sin subir' : 'igual';
@@ -194,10 +224,29 @@ function exCard(ex) {
       '<input type="text" inputmode="decimal" autocomplete="off" id="kg_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="kg" class="' + (has ? '' : 'sug') + '" value="' + fmt(has ? num(s.kg) : target) + '" aria-label="Peso, serie ' + (i + 1) + '"><span>×</span>' +
       '<input type="text" inputmode="numeric" autocomplete="off" id="reps_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="reps" value="' + fmt(num(s.reps)) + '" placeholder="' + esc(before ? before.reps : ex.lo + '–' + ex.hi) + '" aria-label="Repeticiones, serie ' + (i + 1) + '"></div>';
   }
-  h += '<p class="next" data-next>' + nextText(ex, entry) + '</p>' +
+  h += '<p class="record" data-record>' + recordText(ex.id) + '</p><p class="next" data-next>' + nextText(ex, entry) + '</p>' +
     '<div class="foot"><label><input type="checkbox" data-pain ' + (entry.pain ? 'checked' : '') + '> Me molestó (no subir)</label>' +
     '<span class="row"><button type="button" class="small" data-editex>Editar</button><button type="button" class="small" data-rest="' + ex.rest + '">Descanso ' + mmss(ex.rest) + '</button></span></div>';
   return h + '</section>';
+}
+function howTo(ex) {
+  const p = patternOf(ex.name); if (!p || !p.how) return '';
+  const m = musclesOf(ex.id, ex.name);
+  return '<details><summary>Cómo se hace</summary>' + (m.length ? '<p class="why">Trabaja: ' + m.map(([k]) => MUSCLES[k].toLowerCase()).join(', ') + '.</p>' : '') +
+    '<ul>' + p.how.map(t => '<li>' + t + '</li>').join('') + '</ul>' + (p.avoid ? '<p class="why"><b>Evitá:</b> ' + p.avoid + '</p>' : '') + '</details>';
+}
+function recordText(id) {
+  const s = S.sessions[key()]; if (!s) return '';
+  const r = recordsOf(s).find(x => x.id === id);
+  return r ? '★ Récord: ' + r.text : '';
+}
+function todayCard() {
+  const s = S.sessions[key()]; if (!s) return '';
+  const t = sessionTotals(s); if (!t.exercises) return '';
+  const rec = recordsOf(s), min = minutesOf(s);
+  const prev = trained().filter(x => x.day === s.day && x.date < s.date).pop(), pv = prev ? sessionTotals(prev).volume : 0;
+  return '<h3>Resumen de la sesión</h3><div class="tiles">' + tile(t.exercises, 'ejercicios') + tile(t.sets, 'series') + tile(kilos(t.volume), 'volumen', pv && t.volume ? (t.volume >= pv ? '+' : '') + Math.round((t.volume - pv) / pv * 100) + ' % vs. la anterior' : '') + (min ? tile(min + ' min', 'duración') : '') + '</div>' +
+    rec.map(r => '<p class="record">★ ' + esc(r.name) + ': ' + esc(r.text) + '</p>').join('');
 }
 function nextText(ex, entry) {
   if (cur().deload || !entry || ex.type === 'chk') return '';
@@ -219,77 +268,7 @@ function viewTrain() {
   if (w >= 7 && !c.deload) h += '<div class="banner">Llevás ' + w + ' semanas seguidas. Esta semana conviene hacer descarga.</div>';
   if (!D.ex.length) return h + '<div class="card"><p>Este día todavía no tiene ejercicios.</p><button type="button" class="primary" data-go="routine">Agregar ejercicios</button></div>';
   h += '<label class="check note"><input type="checkbox" id="deload" ' + (c.deload ? 'checked' : '') + '> Hoy es de descarga (mitad de series, no cuenta para subir peso)</label>' +
-    '<div style="--dc:' + color(day) + '">' + D.ex.map(exCard).join('') + '</div><p class="note">Todo se guarda solo a medida que escribís.</p>';
-  return h;
-}
-
-/* ---------- history ---------- */
-function chart(points, opts) {
-  if (!points.length) return '';
-  const W = 340, H = 150, L = 38, R = 12, T = 14, B = 24;
-  const vals = points.map(p => p.v).concat(opts.goal ? [opts.goal] : []);
-  let lo = Math.min(...vals), hi = Math.max(...vals); if (hi - lo < 2) { hi += 1; lo -= 1; }
-  const x = i => points.length === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (points.length - 1);
-  const y = v => T + (hi - v) * (H - T - B) / (hi - lo);
-  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(opts.label) + '">';
-  [lo, hi].forEach(v => { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/><text x="' + (L - 5) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="11" fill="var(--muted)">' + fmt(v) + '</text>'; });
-  if (opts.goal) s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(opts.goal) + '" y2="' + y(opts.goal) + '" stroke="var(--up)" stroke-dasharray="5 4"/><text x="' + (W - R) + '" y="' + (y(opts.goal) - 5) + '" text-anchor="end" font-size="11" fill="var(--up)">meta ' + fmt(opts.goal) + '</text>';
-  s += '<polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="' + points.map((p, i) => x(i) + ',' + y(p.v)).join(' ') + '"/>';
-  points.forEach((p, i) => { s += '<circle cx="' + x(i) + '" cy="' + y(p.v) + '" r="' + (i === points.length - 1 ? 5 : 2.5) + '" fill="var(--accent)"/>'; });
-  s += '<text x="' + L + '" y="' + (H - 6) + '" font-size="11" fill="var(--muted)">' + nice(points[0].d) + '</text>';
-  if (points.length > 1) s += '<text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end" font-size="11" fill="var(--muted)">' + nice(points[points.length - 1].d) + '</text>';
-  return s + '</svg>';
-}
-/* current name of each exercise, or the last one it was logged with */
-function exNames() {
-  const names = {};
-  sessions().forEach(s => Object.entries(s.ex).forEach(([id, e]) => { if (e.type !== 'chk' && done(e.sets).length) names[id] = e.name || id; }));
-  days().forEach(d => d.ex.forEach(e => { if (names[e.id]) names[e.id] = e.name; }));
-  return names;
-}
-function viewHist() {
-  const all = sessions();
-  if (!all.length) return '<div class="card"><h3>Todavía no hay entrenamientos</h3><p>Anotá tu primera serie en Entrenar y aparece acá.</p></div>';
-  const names = exNames(), ids = Object.keys(names);
-  let h = '';
-  if (ids.length) {
-    if (!ids.includes(histEx)) histEx = ids[0];
-    const rows = all.filter(s => s.ex[histEx] && done(s.ex[histEx].sets).length);
-    h += '<div class="card"><h2>Progreso por ejercicio</h2><p><select id="histEx" aria-label="Ejercicio">' +
-      ids.map(id => '<option value="' + id + '"' + (id === histEx ? ' selected' : '') + '>' + esc(names[id]) + '</option>').join('') + '</select></p>' +
-      chart(rows.map(s => ({ d: s.date, v: Math.max(...done(s.ex[histEx].sets).map(x => num(x.kg) || 0)) })), { label: 'Peso máximo por fecha' }) +
-      '<div class="scroll"><table><tr><th>Fecha</th><th>Series (kg × repeticiones)</th></tr>' +
-      rows.slice().reverse().map(s => '<tr><td>' + nice(s.date) + '</td><td>' + done(s.ex[histEx].sets).map(x => fmt(num(x.kg) || 0) + ' × ' + fmt(num(x.reps))).join(' · ') + (s.ex[histEx].pain ? ' · <span class="warn">molestia</span>' : '') + '</td></tr>').join('') + '</table></div></div>';
-  }
-  h += '<div class="card"><h2>Entrenamientos</h2><div class="scroll"><table>' + all.slice().reverse().map(s => {
-    const d = dayById(s.day), k = s.date + '_' + s.day;
-    return '<tr><td>' + nice(s.date) + '<br>' + esc(d ? d.name : s.dayName) + (s.deload ? ' (descarga)' : '') + '</td><td>' +
-      (d ? '<button type="button" class="small" data-open="' + k + '">Abrir</button> ' : '') + '<button type="button" class="small danger" data-delsession="' + k + '">Borrar</button></td></tr>';
-  }).join('') + '</table></div></div>';
-  return h;
-}
-
-/* ---------- body ---------- */
-const medidas = () => Object.entries(S.measures).map(([d, m]) => ({ date: d, waist: m.waist, weight: m.weight })).sort((a, b) => a.date < b.date ? -1 : 1);
-function viewBody() {
-  const m = medidas(), w = m.filter(x => x.waist !== null), k = m.filter(x => x.weight !== null);
-  let h = '';
-  if (w.length) {
-    const first = w[0].waist, now = w[w.length - 1].waist, goal = S.goal;
-    h += '<div class="card"><h2>Cintura</h2><p class="big">' + fmt(now) + ' cm</p><p class="note">Empezaste en ' + fmt(first) + ' cm.' +
-      (goal ? (now > goal ? ' Faltan ' + fmt(now - goal) + ' cm para llegar a ' + fmt(goal) + '.' : ' Llegaste a tu meta de ' + fmt(goal) + ' cm.') : '') + '</p>' +
-      (goal && first > goal ? '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, (first - now) / (first - goal) * 100)) + '%"></i></div>' : '') +
-      chart(w.map(x => ({ d: x.date, v: x.waist })), { goal, label: 'Cintura por fecha' }) + '</div>';
-  }
-  if (k.length) {
-    const last = toDate(k[k.length - 1].date), wk = k.filter(x => last - toDate(x.date) < 6.5 * 864e5).map(x => x.weight);
-    h += '<div class="card"><h2>Peso</h2><p class="big">' + fmt(Math.round(wk.reduce((a, b) => a + b, 0) / wk.length * 10) / 10) + ' kg</p><p class="note">Promedio de los últimos 7 días anotados.</p>' +
-      chart(k.map(x => ({ d: x.date, v: x.weight })), { label: 'Peso por fecha' }) + '</div>';
-  }
-  h += '<div class="card"><h2>Anotar medidas</h2><form id="mform"><div class="fields"><label>Fecha<input type="date" id="mdate" value="' + today() + '"></label><label>Cintura (cm)<input type="text" inputmode="decimal" id="mwaist" placeholder="al ombligo"></label><label>Peso (kg)<input type="text" inputmode="decimal" id="mweight" placeholder="al levantarte"></label></div><button class="primary" type="submit">Guardar medidas</button> <span id="mmsg" class="note" role="status"></span></form></div>' +
-    '<div class="card"><h3>Meta de cintura</h3><p class="row"><input type="text" inputmode="decimal" id="goal" size="5" value="' + fmt(S.goal) + '" aria-label="Meta de cintura en centímetros"> cm (vacío = sin meta)</p></div>';
-  if (m.length) h += '<div class="card"><h3>Registros</h3><div class="scroll"><table><tr><th>Fecha</th><th>Cintura</th><th>Peso</th><th></th></tr>' +
-    m.slice().reverse().map(x => '<tr><td>' + nice(x.date) + '</td><td>' + fmt(x.waist) + '</td><td>' + fmt(x.weight) + '</td><td><button type="button" class="small danger" data-delmeasure="' + x.date + '">Borrar</button></td></tr>').join('') + '</table></div></div>';
+    '<div style="--dc:' + color(day) + '">' + D.ex.map(exCard).join('') + '</div><div class="card" id="today">' + todayCard() + '</div><p class="note">Todo se guarda solo a medida que escribís.</p>';
   return h;
 }
 
@@ -322,6 +301,7 @@ function viewExForm() {
     field('f_lo', 'Repeticiones mínimas', v.lo, 'numeric') + field('f_hi', 'Repeticiones máximas', v.hi, 'numeric') +
     field('f_step', 'Sube de a (kg)', fmt(v.step), 'decimal') + field('f_max', 'Tope de peso (kg)', v.max ? fmt(v.max) : '', 'decimal') +
     field('f_unit', 'Unidad del peso', v.unit, '', true) + field('f_note', 'Nota', v.note, '', true) +
+    '<label class="wide">Músculo principal (para los reportes)<select id="f_muscle"><option value="">Automático, según el nombre</option>' + Object.entries(MUSCLES).map(([k, l]) => '<option value="' + k + '"' + (v.muscle === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>' +
     '</div><p class="note">Sube de a 0 = el peso no sube solo. Tope vacío = sin tope.</p><p id="fmsg" class="note warn" role="alert"></p>' +
     '<p class="row"><button class="primary" type="submit">Guardar ejercicio</button><button type="button" id="cancel">Cancelar</button>' +
     (e ? '<button type="button" class="danger" id="delex">Quitar de este día</button>' : '') + '</p></form></div>';
@@ -340,7 +320,7 @@ function submitEx() {
     id = same ? same.id : logged ? logged[0] : newId('ex');
     if (d.ex.some(x => x.id === id)) id = newId('ex');
   }
-  const ex = cleanEx({ id, name, type: $('f_type').value, sets: $('f_sets').value, lo: $('f_lo').value, hi: $('f_hi').value, rest: $('f_rest').value, step: $('f_step').value || 0, max: $('f_max').value || 0, unit: $('f_unit').value.trim(), note: $('f_note').value.trim() });
+  const ex = cleanEx({ id, name, type: $('f_type').value, sets: $('f_sets').value, lo: $('f_lo').value, hi: $('f_hi').value, rest: $('f_rest').value, step: $('f_step').value || 0, max: $('f_max').value || 0, unit: $('f_unit').value.trim(), note: $('f_note').value.trim(), muscle: $('f_muscle').value });
   if (old) d.ex[editing.index] = ex; else d.ex.push(ex);
   save(); closeForm();
 }
@@ -353,7 +333,10 @@ let installPrompt = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (tab === 'more') render(); });
 const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 function viewMore() {
-  let h = '<div class="card"><h2>Copia de seguridad</h2><p class="note">Tus datos están solo en este teléfono. Guardá una copia cada tanto en Drive o mandátela por WhatsApp.' +
+  const g = S.profile, pf = (k, label) => '<label>' + label + '<input type="text" inputmode="decimal" id="p_' + k + '" data-profile="' + k + '" value="' + fmt(g[k]) + '" autocomplete="off"></label>';
+  let h = '<div class="card"><h2>Mi perfil y metas</h2><div class="fields">' + pf('height', 'Altura (cm)') + pf('protein', 'Proteína por día (g)') + pf('sleep', 'Horas de sueño') + pf('steps', 'Pasos por día') + pf('cardio', 'Cardio por semana (min)') + pf('drinks', 'Tope de tragos por semana') + '</div></div>';
+  h += '<div class="card"><h2>Aprender</h2>' + ARTICLES.map(a => '<details><summary>' + a.t + '</summary>' + a.p.map(t => '<p>' + t + '</p>').join('') + (a.src ? '<p class="why">Fuente: <a href="' + a.src[1] + '" target="_blank" rel="noopener">' + a.src[0] + '</a></p>' : '') + '</details>').join('') + '</div>';
+  h += '<div class="card"><h2>Copia de seguridad</h2><p class="note">Tus datos están solo en este teléfono. Guardá una copia cada tanto en Drive o mandátela por WhatsApp.' +
     (S.lastBackup ? ' Última copia: ' + new Date(S.lastBackup).toLocaleDateString('es-AR') + '.' : '') + '</p>' +
     '<p class="row"><button type="button" class="primary" id="share">Compartir copia</button><button type="button" id="download">Descargar copia</button><button type="button" data-import>Cargar copia</button></p><p id="imsg" class="note" role="status"></p>' +
     '<p><button type="button" id="csv">Copiar registros como texto</button></p><div id="csvOut"></div></div>';
@@ -365,19 +348,19 @@ function viewMore() {
     '<div class="card"><h3>Borrar todo</h3><p class="note">Borra rutina, registros y medidas de este teléfono.</p><button type="button" class="danger" id="wipe">Borrar todos los datos</button></div>';
   return h;
 }
-function backupFile(ext, type) {
-  const data = JSON.stringify(Object.assign({ app: 'bitacora-gym' }, S), null, 1);
+async function backupFile(ext, type) {
+  const data = JSON.stringify(Object.assign({ app: 'bitacora-gym' }, S, { photos: await allPhotos() }));
   return new File([data], 'bitacora-copia-' + today() + '.' + ext, { type });
 }
-function download() {
-  const f = backupFile('json', 'application/json'), a = document.createElement('a');
+async function download(ready) {
+  const f = ready || await backupFile('json', 'application/json'), a = document.createElement('a');
   a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   S.lastBackup = Date.now(); save();
 }
 async function shareBackup() {
   /* .txt because Android share sheets refuse .json files */
-  const f = backupFile('txt', 'text/plain');
+  const f = await backupFile('txt', 'text/plain');
   if (!(navigator.canShare && navigator.canShare({ files: [f] }))) { download(); $('imsg').textContent = 'Este teléfono no deja compartirla: la descargué.'; return; }
   try { await navigator.share({ files: [f] }); S.lastBackup = Date.now(); save(); render(); }
   catch (e) { if (e.name !== 'AbortError') { download(); $('imsg').textContent = 'No se pudo compartir: la descargué.'; } }
@@ -389,20 +372,31 @@ function csv() {
     if (e.type === 'chk') return;
     done(e.sets).forEach((x, i) => { t += [s.date, dayById(s.day)?.name || s.dayName, names[id] || e.name, i + 1, fmt(num(x.kg) || 0), fmt(num(x.reps)), e.pain ? 'si' : ''].join(';') + '\n'; });
   }));
-  medidas().forEach(m => { t += m.date + ';medidas;cintura ' + fmt(m.waist) + ' cm;peso ' + fmt(m.weight) + ' kg\n'; });
+  medidas().forEach(m => { t += m.date + ';medidas;' + BODY.filter(([k]) => m[k] !== undefined).map(([k, label]) => label.toLowerCase() + ' ' + fmt(m[k])).join(';') + '\n'; });
   return t;
 }
-function importText(text) {
+function copyText(t, out) {
+  const manual = () => { out.innerHTML = '<p class="note">Seleccioná todo y copiá:</p><textarea id="csvArea" rows="8" readonly></textarea>'; $('csvArea').value = t; $('csvArea').select(); };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => { out.textContent = 'Copiado.'; }, manual); else manual();
+}
+/* combines key by key and, inside each date, field by field */
+const mergeDated = (a, b) => { const out = Object.assign({}, a); Object.entries(b).forEach(([d, v]) => { out[d] = Object.assign({}, out[d], v); }); return out; };
+async function importText(text) {
   let o;
   try { o = JSON.parse(text); } catch (e) { o = null; }
   if (!o || o.app !== 'bitacora-gym') { alert('Ese archivo no es una copia de la bitácora.'); return; }
   const inc = clean(o);
-  if ((S.days || Object.keys(S.sessions).length) && !confirm('Se reemplaza tu rutina por la de la copia. Los registros y medidas se suman a los que ya tenés. ¿Seguir?')) return;
+  if ((S.days || Object.keys(S.sessions).length) && !confirm((inc.days ? 'Se reemplaza tu rutina por la de la copia. Los registros y medidas se suman a los que ya tenés.' : 'Se suman las medidas y datos del archivo. Tu rutina no cambia.') + ' ¿Seguir?')) return;
   S = {
-    v: 1, days: inc.days || S.days, sessions: Object.assign({}, S.sessions, inc.sessions), measures: Object.assign({}, S.measures, inc.measures),
+    v: 1, days: inc.days || S.days, sessions: Object.assign({}, S.sessions, inc.sessions), measures: mergeDated(S.measures, inc.measures),
+    log: mergeDated(S.log, inc.log), profile: Object.assign({}, S.profile, cleanProfile(o.profile)),
     goal: inc.goal ?? S.goal, notes: inc.notes || S.notes, lastBackup: S.lastBackup
   };
-  unreadable = false; save(); day = ''; editing = null; tab = 'train'; render(); scrollTo(0, 0);
+  unreadable = false; save();
+  let failed = 0;
+  for (const p of (Array.isArray(o.photos) ? o.photos.slice(0, 500) : [])) if (validPhoto(p)) { try { await savePhoto(p); } catch (e) { failed++; } }
+  if (failed) alert('No pude guardar ' + failed + ' fotos en este teléfono.');
+  day = ''; editing = null; tab = 'train'; render(); scrollTo(0, 0);
 }
 
 /* ---------- render and events ---------- */
@@ -410,7 +404,8 @@ function render() {
   const v = $('view'), y = scrollY, start = !S.days;
   document.querySelector('nav').hidden = start;
   if (unreadable) v.innerHTML = '<div class="card"><h2>No pude leer tus datos</h2><p>No los voy a pisar. Si tenés una copia, cargala.</p><button type="button" class="primary" data-import>Cargar copia</button></div>';
-  else v.innerHTML = start ? viewStart() : tab === 'train' ? viewTrain() : tab === 'hist' ? viewHist() : tab === 'body' ? viewBody() : tab === 'routine' ? viewRoutine() : viewMore();
+  else v.innerHTML = start ? viewStart() : ({ train: viewTrain, diary: viewDiary, progress: viewProgress, body: viewBody, routine: viewRoutine }[tab] || viewMore)();
+  if (!start && tab === 'body') paintPhotos();
   document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
   scrollTo(0, y); setStatus();
 }
@@ -423,6 +418,8 @@ function exOf(el) {
 view.addEventListener('input', ev => {
   const el = ev.target;
   if (el.id === 'notes') { S.notes = el.value; save(); return; }
+  if (el.dataset.habit && el.type !== 'checkbox') { setHabit(el); return; }
+  if (el.dataset.profile) { const v = num(el.value); S.profile[el.dataset.profile] = v ?? PROFILE[el.dataset.profile]; save(); return; }
   if (el.dataset.dayfield) { const d = dayById(el.closest('[data-d]').dataset.d); d[el.dataset.dayfield] = el.value; save(); return; }
   const x = exOf(el); if (!x || !el.dataset.f) return;
   const { card, ex } = x, i = +el.dataset.i;
@@ -439,28 +436,33 @@ view.addEventListener('input', ev => {
       entry.sets[j] = { kg: reps !== null || own ? num(k.value) : null, reps };
     });
   });
-  card.querySelector('[data-next]').textContent = nextText(ex, cur().ex[ex.id]);
+  refreshCard(card, ex);
 });
+function refreshCard(card, ex) {
+  card.querySelector('[data-next]').textContent = nextText(ex, cur().ex[ex.id]);
+  const r = card.querySelector('[data-record]'); if (r) r.textContent = recordText(ex.id);
+  $('today').innerHTML = todayCard();
+}
 
 view.addEventListener('change', ev => {
   const el = ev.target;
   if (el.id === 'date') { if (isDate(el.value)) { date = el.value; const t = sessions().filter(s => s.date === date && dayById(s.day)); if (t.length) day = t[t.length - 1].day; render(); } return; }
   if (el.id === 'deload') { mutate(d => { d.deload = el.checked; }); render(); return; }
   if (el.id === 'histEx') { histEx = el.value; render(); return; }
+  if (el.id === 'ddate') { if (isDate(el.value)) { diaryDate = el.value; render(); } return; }
+  if (el.dataset.habit) { setHabit(el); if (el.type === 'checkbox') render(); return; }
+  if (el.id === 'photoA') { photoA = el.value; paintPhotos(); return; }
+  if (el.id === 'photoB') { photoB = el.value; paintPhotos(); return; }
   if (el.id === 'goal') { S.goal = num(el.value) || null; save(); render(); return; }
   const x = exOf(el); if (!x) return;
-  if (el.hasAttribute('data-pain')) { mutate(d => { entryOf(d, x.ex).pain = el.checked; }); x.card.querySelector('[data-next]').textContent = nextText(x.ex, cur().ex[x.ex.id]); return; }
+  if (el.hasAttribute('data-pain')) { mutate(d => { entryOf(d, x.ex).pain = el.checked; }); refreshCard(x.card, x.ex); return; }
   if (el.dataset.f === 'reps' && num(el.value) > 0) startRest(x.ex.rest);
 });
 
 view.addEventListener('submit', ev => {
   ev.preventDefault();
   if (ev.target.id === 'exform') { submitEx(); return; }
-  const d = $('mdate').value, waist = num($('mwaist').value), weight = num($('mweight').value);
-  if (!isDate(d) || (waist === null && weight === null)) { $('mmsg').textContent = 'Poné la fecha y al menos una medida.'; return; }
-  const old = S.measures[d] || {};
-  S.measures[d] = { waist: waist !== null ? waist : old.waist ?? null, weight: weight !== null ? weight : old.weight ?? null };
-  save(); document.activeElement?.blur(); render(); $('mmsg').textContent = 'Guardado.';
+  if (ev.target.id === 'mform') submitMeasures();
 });
 
 view.addEventListener('click', ev => {
@@ -481,9 +483,17 @@ view.addEventListener('click', ev => {
   if (data.round !== undefined) {
     const x = exOf(b), i = +data.round, on = b.getAttribute('aria-pressed') !== 'true';
     mutate(d => { const e = entryOf(d, x.ex); while (e.sets.length <= i) e.sets.push({ done: false }); e.sets[i] = { done: on }; });
-    b.setAttribute('aria-pressed', on); return;
+    b.setAttribute('aria-pressed', on); $('today').innerHTML = todayCard(); return;
   }
   if (data.open) { const s = S.sessions[data.open]; date = s.date; day = s.day; tab = 'train'; render(); scrollTo(0, 0); return; }
+  if (data.pview) { pview = data.pview; render(); scrollTo(0, 0); return; }
+  if (data.mweek) { muscleWeek = Math.max(0, muscleWeek + Number(data.mweek)); render(); return; }
+  if (data.metric) { metric = data.metric; render(); return; }
+  if (data.bmetric) { bodyMetric = data.bmetric; render(); return; }
+  if (data.pose) { photoPose = data.pose; photoA = photoB = ''; render(); return; }
+  if (b.hasAttribute('data-addphoto')) { $('photo').click(); return; }
+  if (data.delphoto) { if (confirm('¿Borrar esta foto?')) photoTx('readwrite', s => s.delete(data.delphoto)).then(paintPhotos); return; }
+  if (b.hasAttribute('data-report')) { copyText(reportText(), $('reportOut')); return; }
   if (data.delsession) { if (confirm('¿Borrar este entrenamiento?')) { delete S.sessions[data.delsession]; save(); render(); } return; }
   if (data.delmeasure) { if (confirm('¿Borrar esta medida?')) { delete S.measures[data.delmeasure]; save(); render(); } return; }
 
@@ -502,7 +512,7 @@ view.addEventListener('click', ev => {
   if (b.id === 'delex') { if (confirm('¿Quitar este ejercicio del día? El historial se conserva.')) { dayById(editing.day).ex.splice(editing.index, 1); save(); closeForm(); } return; }
 
   /* more */
-  if (b.id === 'download') { download(); $('imsg').textContent = 'Copia descargada.'; return; }
+  if (b.id === 'download') { download().then(() => { $('imsg').textContent = 'Copia descargada.'; }); return; }
   if (b.id === 'share') { shareBackup(); return; }
   if (b.id === 'install') { installPrompt?.prompt(); installPrompt = null; return; }
   if (b.id === 'invite') {
@@ -512,15 +522,12 @@ view.addEventListener('click', ev => {
     else navigator.clipboard?.writeText(url).then(() => { $('invmsg').textContent = 'Link copiado: ' + url; }, show) ?? show();
     return;
   }
-  if (b.id === 'csv') {
-    const t = csv(), out = $('csvOut');
-    const manual = () => { out.innerHTML = '<p class="note">Seleccioná todo y copiá:</p><textarea id="csvArea" rows="8" readonly></textarea>'; $('csvArea').value = t; $('csvArea').select(); };
-    if (navigator.clipboard) navigator.clipboard.writeText(t).then(() => { out.textContent = 'Copiado.'; }, manual); else manual();
-    return;
-  }
+  if (b.id === 'csv') { copyText(csv(), $('csvOut')); return; }
   if (b.id === 'wipe') {
     if (confirm('¿Borrar rutina, registros y medidas?') && confirm('No se puede deshacer. ¿Borrar todo?')) {
-      S = empty(); unreadable = false; save(); day = ''; editing = null; tab = 'train'; render(); scrollTo(0, 0);
+      S = empty(); unreadable = false; save(); day = ''; editing = null; tab = 'train';
+      try { localStorage.removeItem(KEY + '_antes'); } catch (e) {}
+      photoTx('readwrite', s => s.clear()).catch(() => {}); render(); scrollTo(0, 0);
     }
   }
 });
@@ -532,14 +539,21 @@ document.querySelector('nav').addEventListener('click', ev => {
 $('file').addEventListener('change', async () => {
   const f = $('file').files[0]; $('file').value = '';
   if (!f) return;
-  if (f.size > 4e6) { alert('Ese archivo es demasiado grande para ser una copia.'); return; }
-  importText(await f.text()); persist();
+  if (f.size > 8e7) { alert('Ese archivo es demasiado grande para ser una copia.'); return; }
+  await importText(await f.text()); persist();
+});
+
+$('photo').addEventListener('change', async () => {
+  const f = $('photo').files[0]; $('photo').value = '';
+  if (!f) return;
+  try { await addPhoto(f); photoB = ''; persist(); } catch (e) { alert('No pude guardar esa foto.'); }
+  paintPhotos();
 });
 
 /* an app left open overnight moves on to the new day */
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
-  if (openedOn !== today()) { if (date === openedOn) { date = today(); day = ''; } openedOn = today(); if (!editing) render(); }
+  if (openedOn !== today()) { if (date === openedOn) { date = today(); day = ''; } if (diaryDate === openedOn) diaryDate = today(); openedOn = today(); if (!editing) render(); }
   paint();
 });
 
@@ -576,5 +590,6 @@ $('tstop').onclick = () => { clearInterval(tick); tick = null; awake(false); $('
 /* ---------- boot ---------- */
 const persist = () => { try { navigator.storage?.persist?.(); } catch (e) {} };
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+diaryDate = today();
 render();
 if (S.days) persist();
