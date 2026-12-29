@@ -67,6 +67,7 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .line .grow{flex:1;min-width:0;overflow-wrap:anywhere}
 .line .grow small{display:block;color:var(--muted);font-size:13px}
 nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav[hidden]{display:none}
 nav button{border:0;border-radius:0;background:none;color:var(--muted);min-height:54px;padding:4px 0;font-family:var(--display);font-size:17px;border-top:3px solid transparent}
 nav button[aria-current=page]{color:var(--ink);border-top-color:var(--accent)}
 #timer{position:fixed;left:12px;right:12px;bottom:calc(64px + env(safe-area-inset-bottom));max-width:590px;margin:0 auto;background:var(--ink);color:var(--bg);border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;z-index:6}
