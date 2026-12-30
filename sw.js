@@ -1,7 +1,7 @@
 /* Offline support. To publish a change, raise the number in CACHE. */
-const CACHE = 'bitacora-v3';
+const CACHE = 'bitacora-v4';
 const FILES = [
-  './', 'index.html', 'styles.css', 'templates.js', 'library.js', 'stats.js', 'progress.js', 'health.js', 'main.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'templates.js', 'library.js', 'stats.js', 'progress.js', 'health.js', 'gym.js', 'main.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png',
   'fonts/barlow-latin-400-normal.woff2', 'fonts/barlow-latin-500-normal.woff2',
   'fonts/barlow-latin-600-normal.woff2', 'fonts/barlow-condensed-latin-700-normal.woff2'

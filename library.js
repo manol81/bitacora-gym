@@ -25,7 +25,7 @@ const PATTERNS = [
   { re: /hack|prensa/, m: 'cuadriceps', s: ['gluteos'], how: ['Espalda y cola apoyadas todo el recorrido.', 'Bajá controlado hasta donde la cola no se despegue.', 'Empujá con todo el pie sin trabar las rodillas.'], avoid: 'Bajar tanto que se redondee la zona lumbar.' },
   { re: /sentadilla|squat|goblet/, m: 'cuadriceps', s: ['gluteos'], how: ['Aire adentro y abdomen firme antes de bajar.', 'Rodillas en la dirección de los pies.'], avoid: 'Perder la curva natural de la espalda abajo.' },
   { re: /aducc|aductor/, m: 'gluteos', s: [], how: ['Movimiento lento en todo el recorrido.'], avoid: 'Usar impulso.' },
-  { re: /abducc|abductor/, m: 'gluteos', s: [], how: ['Abrí controlado y pausá un segundo.'], avoid: 'Usar impulso.' },
+  { re: /abducc|abductor|patada de gl/, m: 'gluteos', s: [], how: ['Abrí controlado y pausá un segundo.'], avoid: 'Usar impulso.' },
   { re: /face ?pull/, m: 'hombros', s: ['espalda'], how: ['Soga a la altura de la cara.', 'Tirá separando las manos, codos altos.'], avoid: 'Echar el cuerpo atrás para mover más peso.' },
   { re: /p[aá]jaro|posterior|reverse|invertid/, m: 'hombros', s: ['espalda'], how: ['Pecho apoyado, codos apenas flexionados.', 'Abrí hasta la línea de los hombros.'], avoid: 'Encoger los hombros.' },
   { re: /lateral|frontal|vuelo/, m: 'hombros', s: [], how: ['Codos apenas flexionados, subí hasta la altura del hombro.', 'Bajá en 2 o 3 segundos.'], avoid: 'Balancear el cuerpo.' },

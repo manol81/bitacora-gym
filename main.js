@@ -57,7 +57,8 @@ function cleanSessions(o) {
         sets: (Array.isArray(e.sets) ? e.sets : []).slice(0, 30).map(x => ({ kg: num(x && x.kg), reps: num(x && x.reps), done: !!(x && x.done) }))
       };
     });
-    out[s.date + '_' + day] = { date: s.date, day, dayName: txt(s.dayName, 40), deload: !!s.deload, ex, updatedAt: Number(s.updatedAt) || 0, startedAt: Number(s.startedAt) || 0, endedAt: Number(s.endedAt) || 0 };
+    out[s.date + '_' + day] = { date: s.date, day, dayName: txt(s.dayName, 40), deload: !!s.deload, ex, updatedAt: Number(s.updatedAt) || 0, startedAt: Number(s.startedAt) || 0, endedAt: Number(s.endedAt) || 0,
+      swaps: Object.fromEntries(Object.entries(s.swaps || {}).filter(([k, v]) => cleanId(k) && v).map(([k, v]) => [cleanId(k), cleanEx(v)])) };
   });
   return out;
 }
@@ -154,7 +155,7 @@ function advise(ex, entry) {
 let tab = 'train', date = today(), day = '', editing = null, openedOn = today();
 function nextDay() {
   const list = days(); if (!list.length) return '';
-  const past = sessions().filter(s => s.date < today() && dayById(s.day));
+  const past = trained().filter(s => s.date < today() && dayById(s.day));
   if (!past.length) return list[0].id;
   const i = list.findIndex(d => d.id === past[past.length - 1].day);
   return list[(i + 1) % list.length].id;
@@ -198,7 +199,7 @@ function viewStart() {
 function exCard(ex) {
   const c = cur(), entry = c.ex[ex.id] || { sets: [] };
   if (ex.type === 'chk') {
-    return '<section class="card ex" data-ex="' + ex.id + '"><h3>' + esc(ex.name) + '</h3>' + (ex.note ? '<p class="target">' + esc(ex.note) + '</p>' : '') + '<div class="rounds">' +
+    return '<section class="card ex" data-ex="' + ex.id + '"><h3>' + esc(ex.name) + '</h3>' + (ex.note ? '<p class="target">' + esc(ex.note) + '</p>' : '') + (musclesOf(ex.id, ex.name).length ? '<button type="button" class="small" data-swap="' + ex.id + '">Cambiar</button>' : '') + '<div class="rounds">' +
       Array.from({ length: ex.sets }, (_, i) => '<button type="button" data-round="' + i + '" aria-pressed="' + !!(entry.sets[i] && entry.sets[i].done) + '">Ronda ' + (i + 1) + '</button>').join('') + '</div></section>';
   }
   const deload = c.deload, want = deload ? Math.ceil(ex.sets / 2) : ex.sets, n = Math.max(want, entry.sets.length);
@@ -207,7 +208,7 @@ function exCard(ex) {
   if (adv) target = deload && adv.kind === 'up' ? Math.max(...done(prev.entry.sets).map(s => num(s.kg) || 0)) : adv.kg;
   if (target === null && ex.type === 'pc') target = 0;
   let h = '<section class="card ex" data-ex="' + ex.id + '"><h3>' + esc(ex.name) + '</h3>' +
-    '<p class="target">' + want + ' series de ' + ex.lo + ' a ' + ex.hi + ' · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>' + howTo(ex);
+    '<p class="target">' + want + ' series de ' + ex.lo + ' a ' + ex.hi + ' · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>' + howTo(ex) + '<p class="warm" data-warm>' + warmText(ex, num(entry.sets[0]?.kg) ?? target) + '</p>';
   if (adv) {
     const cls = adv.kind === 'up' && !deload ? 'up' : (adv.kind === 'down' || adv.kind === 'pain' ? 'warn' : '');
     const arrow = deload ? '' : adv.kind === 'up' ? '▲ subiste' : adv.kind === 'down' ? '▼ bajá' : adv.kind === 'pain' ? 'sin subir' : 'igual';
@@ -226,7 +227,7 @@ function exCard(ex) {
   }
   h += '<p class="record" data-record>' + recordText(ex.id) + '</p><p class="next" data-next>' + nextText(ex, entry) + '</p>' +
     '<div class="foot"><label><input type="checkbox" data-pain ' + (entry.pain ? 'checked' : '') + '> Me molestó (no subir)</label>' +
-    '<span class="row"><button type="button" class="small" data-editex>Editar</button><button type="button" class="small" data-rest="' + ex.rest + '">Descanso ' + mmss(ex.rest) + '</button></span></div>';
+    '<span class="row">' + (dayById(day).ex.includes(ex) ? '<button type="button" class="small" data-editex>Editar</button>' : '') + '<button type="button" class="small" data-swap="' + ex.id + '">Cambiar</button><button type="button" class="small" data-rest="' + ex.rest + '">Descanso ' + mmss(ex.rest) + '</button></span></div>';
   return h + '</section>';
 }
 function howTo(ex) {
@@ -267,8 +268,9 @@ function viewTrain() {
   const w = weeksSinceDeload();
   if (w >= 7 && !c.deload) h += '<div class="banner">Llevás ' + w + ' semanas seguidas. Esta semana conviene hacer descarga.</div>';
   if (!D.ex.length) return h + '<div class="card"><p>Este día todavía no tiene ejercicios.</p><button type="button" class="primary" data-go="routine">Agregar ejercicios</button></div>';
+  h += '<p><button type="button" class="primary huge" data-gym>▶ Modo gimnasio</button></p>';
   h += '<label class="check note"><input type="checkbox" id="deload" ' + (c.deload ? 'checked' : '') + '> Hoy es de descarga (mitad de series, no cuenta para subir peso)</label>' +
-    '<div style="--dc:' + color(day) + '">' + D.ex.map(exCard).join('') + '</div><div class="card" id="today">' + todayCard() + '</div><p class="note">Todo se guarda solo a medida que escribís.</p>';
+    '<div style="--dc:' + color(day) + '">' + sessionEx().map(exCard).join('') + '</div><div class="card" id="today">' + todayCard() + '</div><p class="note">Todo se guarda solo a medida que escribís.</p>';
   return h;
 }
 
@@ -416,9 +418,10 @@ async function setNotify(el) {
 /* ---------- render and events ---------- */
 function render() {
   const v = $('view'), y = scrollY, start = !S.days;
-  document.querySelector('nav').hidden = start;
+  document.body.classList.toggle('gym', !!gym);
+  document.querySelector('nav').hidden = start || !!gym;
   if (unreadable) v.innerHTML = '<div class="card"><h2>No pude leer tus datos</h2><p>No los voy a pisar. Si tenés una copia, cargala.</p><button type="button" class="primary" data-import>Cargar copia</button></div>';
-  else v.innerHTML = start ? viewStart() : ({ train: viewTrain, diary: viewDiary, progress: viewProgress, body: viewBody, routine: viewRoutine }[tab] || viewMore)();
+  else v.innerHTML = start ? viewStart() : swapping ? viewSwap() : gym ? viewGym() : ({ train: viewTrain, diary: viewDiary, progress: viewProgress, body: viewBody, routine: viewRoutine }[tab] || viewMore)();
   if (!start && tab === 'body') paintPhotos();
   document.querySelectorAll('nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
   scrollTo(0, y); setStatus();
@@ -426,7 +429,7 @@ function render() {
 const view = $('view');
 function exOf(el) {
   const c = el.closest('[data-ex]'); if (!c) return null;
-  return { card: c, ex: dayById(day).ex.find(e => e.id === c.dataset.ex) };
+  return { card: c, ex: sessionEx().find(e => e.id === c.dataset.ex) };
 }
 
 view.addEventListener('input', ev => {
@@ -435,6 +438,11 @@ view.addEventListener('input', ev => {
   if (el.dataset.habit && el.type !== 'checkbox') { setHabit(el); return; }
   if (el.dataset.profile) { const v = num(el.value); S.profile[el.dataset.profile] = v ?? PROFILE[el.dataset.profile]; save(); return; }
   if (el.dataset.dayfield) { const d = dayById(el.closest('[data-d]').dataset.d); d[el.dataset.dayfield] = el.value; save(); return; }
+  if (el.dataset.gfield) {
+    const ex = sessionEx()[gym.i], d = draftFor(ex); d[el.dataset.gfield] = num(el.value);
+    if (el.dataset.gfield === 'kg') paintWarm(ex, d.kg);
+    return;
+  }
   const x = exOf(el); if (!x || !el.dataset.f) return;
   const { card, ex } = x, i = +el.dataset.i;
   if (el.dataset.f === 'kg') {
@@ -455,7 +463,8 @@ view.addEventListener('input', ev => {
 function refreshCard(card, ex) {
   card.querySelector('[data-next]').textContent = nextText(ex, cur().ex[ex.id]);
   const r = card.querySelector('[data-record]'); if (r) r.textContent = recordText(ex.id);
-  $('today').innerHTML = todayCard();
+  const first = $('kg_' + ex.id + '_0'), w = card.querySelector('[data-warm]'); if (first && w) w.textContent = warmText(ex, num(first.value));
+  const t = $('today'); if (t) t.innerHTML = todayCard();
 }
 
 view.addEventListener('change', ev => {
@@ -470,7 +479,7 @@ view.addEventListener('change', ev => {
   if (el.id === 'photoB') { photoB = el.value; paintPhotos(); return; }
   if (el.id === 'goal') { S.goal = num(el.value) || null; save(); render(); return; }
   const x = exOf(el); if (!x) return;
-  if (el.hasAttribute('data-pain')) { mutate(d => { entryOf(d, x.ex).pain = el.checked; }); refreshCard(x.card, x.ex); return; }
+  if (el.hasAttribute('data-pain')) { mutate(d => { entryOf(d, x.ex).pain = el.checked; }); if (!gym) refreshCard(x.card, x.ex); return; }
   if (el.dataset.f === 'reps' && num(el.value) > 0) startRest(x.ex.rest, x.ex);
 });
 
@@ -488,8 +497,24 @@ view.addEventListener('click', ev => {
     tab = data.template === 'vacia' ? 'routine' : 'train'; render(); scrollTo(0, 0); persist(); return;
   }
   if (b.hasAttribute('data-import')) { $('file').click(); return; }
+  if (b.hasAttribute('data-gym')) { enterGym(); return; }
+  if (b.hasAttribute('data-gexit')) { history.back(); return; }
+  if (b.hasAttribute('data-gdone')) { gymDone(); return; }
+  if (b.hasAttribute('data-gundo')) { gymUndo(); return; }
+  if (data.gstep) { gymStep(data.gstep, Number(data.dir)); return; }
+  if (data.ggo) { gym.i += Number(data.ggo); gym.draft = null; render(); scrollTo(0, 0); return; }
+  if (data.swap) { swapping = { id: data.swap }; render(); scrollTo(0, 0); return; }
+  if (data.swapmuscle) { swapping.muscle = data.swapmuscle; render(); return; }
+  if (data.swapto !== undefined || data.swapalways !== undefined) {
+    const always = data.swapalways !== undefined;
+    doSwap(data.m, Number(always ? data.swapalways : data.swapto), always);
+    if (gym) gym.draft = null;
+    render(); scrollTo(0, 0); return;
+  }
+  if (b.hasAttribute('data-swaprevert')) { revertSwap(); if (gym) gym.draft = null; render(); scrollTo(0, 0); return; }
+  if (b.hasAttribute('data-swapcancel')) { swapping = null; render(); scrollTo(0, 0); return; }
   if (data.go) { tab = data.go; render(); scrollTo(0, 0); return; }
-  if (data.day) { day = data.day; render(); return; }
+  if (data.day) { day = data.day; swapping = null; render(); return; }
   if (data.rest !== undefined) { startRest(+data.rest, exOf(b).ex); return; }
   if (b.hasAttribute('data-editex')) {
     const x = exOf(b), d = dayById(day);
@@ -554,7 +579,7 @@ view.addEventListener('click', ev => {
 
 document.querySelector('nav').addEventListener('click', ev => {
   const b = ev.target.closest('button'); if (!b) return;
-  editing = null; tab = b.dataset.tab; render(); scrollTo(0, 0);
+  editing = null; swapping = null; tab = b.dataset.tab; render(); scrollTo(0, 0);
 });
 $('file').addEventListener('change', async () => {
   const f = $('file').files[0]; $('file').value = '';
@@ -573,7 +598,8 @@ $('photo').addEventListener('change', async () => {
 /* an app left open overnight moves on to the new day */
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
-  if (openedOn !== today()) { if (date === openedOn) { date = today(); day = ''; } if (diaryDate === openedOn) diaryDate = today(); openedOn = today(); if (!editing) render(); }
+  if (openedOn !== today() && !gym) { if (date === openedOn) { date = today(); day = ''; } if (diaryDate === openedOn) diaryDate = today(); openedOn = today(); if (!editing) render(); }
+  if (gym) awake(true);
   paint();
 });
 
@@ -611,7 +637,8 @@ function restMessage(ex) {
   };
   const n = count(ex);
   if (n < want(ex)) return { title: 'Serie ' + (n + 1) + ' de ' + want(ex) + ' · ' + ex.name, body: line(ex, n) };
-  const next = d.ex.slice(d.ex.findIndex(e => e.id === ex.id) + 1).find(e => count(e) < want(e));
+  /* first the ones that follow, then any that were skipped */
+  const list = sessionEx(), at = list.findIndex(e => e.id === ex.id), next = list.slice(at + 1).concat(list.slice(0, at)).find(e => count(e) < want(e));
   if (!next) return { title: 'Último ejercicio terminado', body: 'Buen trabajo' };
   return { title: 'Sigue: ' + next.name, body: next.type === 'chk' ? next.sets + ' rondas' : want(next) + ' series · ' + line(next, 0) };
 }
@@ -631,14 +658,14 @@ function paint() {
   const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
   $('tleft').textContent = left ? mmss(left) : '¡Dale!';
   if (!left) {
-    clearInterval(tick); tick = null; awake(false); beep(); try { navigator.vibrate?.([250, 120, 250]); } catch (e) {}
+    clearInterval(tick); tick = null; awake(!!gym); beep(); try { navigator.vibrate?.([250, 120, 250]); } catch (e) {}
     $('tlabel').textContent = restNext.title;
     /* if the phone froze the page and it wakes up late, do not notify again */
     if (notifying() && Date.now() - end < 5000) toWorker(Object.assign({ type: 'rest', token: restToken, delay: 0 }, restNext));
   }
 }
 $('tplus').onclick = () => startRest(Math.max(0, Math.ceil((end - Date.now()) / 1000)) + 30);
-$('tstop').onclick = () => { clearInterval(tick); tick = null; awake(false); $('timer').hidden = true; toWorker({ type: 'cancel' }); };
+$('tstop').onclick = () => { clearInterval(tick); tick = null; awake(!!gym); $('timer').hidden = true; toWorker({ type: 'cancel' }); };
 
 /* ---------- boot ---------- */
 const persist = () => { try { navigator.storage?.persist?.(); } catch (e) {} };
