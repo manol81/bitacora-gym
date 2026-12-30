@@ -335,6 +335,9 @@ const installed = () => matchMedia('(display-mode: standalone)').matches || navi
 function viewMore() {
   const g = S.profile, pf = (k, label) => '<label>' + label + '<input type="text" inputmode="decimal" id="p_' + k + '" data-profile="' + k + '" value="' + fmt(g[k]) + '" autocomplete="off"></label>';
   let h = '<div class="card"><h2>Mi perfil y metas</h2><div class="fields">' + pf('height', 'Altura (cm)') + pf('protein', 'Proteína por día (g)') + pf('sleep', 'Horas de sueño') + pf('steps', 'Pasos por día') + pf('cardio', 'Cardio por semana (min)') + pf('drinks', 'Tope de tragos por semana') + '</div></div>';
+  h += '<div class="card"><h2>Aviso en el reloj</h2><label class="check"><input type="checkbox" id="aviso" ' + (notifying() ? 'checked' : '') + '> Avisarme con una notificación cuando termina el descanso</label>' +
+    '<p><button type="button" id="avisotest">Probar en 10 segundos</button></p><p id="amsg" class="note" role="status"></p>' +
+    '<p class="note">Para que llegue al reloj, abrí Garmin Connect y en las notificaciones activá Bitácora (o Chrome, según cómo aparezca).</p></div>';
   h += '<div class="card"><h2>Aprender</h2>' + ARTICLES.map(a => '<details><summary>' + a.t + '</summary>' + a.p.map(t => '<p>' + t + '</p>').join('') + (a.src ? '<p class="why">Fuente: <a href="' + a.src[1] + '" target="_blank" rel="noopener">' + a.src[0] + '</a></p>' : '') + '</details>').join('') + '</div>';
   h += '<div class="card"><h2>Copia de seguridad</h2><p class="note">Tus datos están solo en este teléfono. Guardá una copia cada tanto en Drive o mandátela por WhatsApp.' +
     (S.lastBackup ? ' Última copia: ' + new Date(S.lastBackup).toLocaleDateString('es-AR') + '.' : '') + '</p>' +
@@ -399,6 +402,17 @@ async function importText(text) {
   day = ''; editing = null; tab = 'train'; render(); scrollTo(0, 0);
 }
 
+async function setNotify(el) {
+  const out = $('amsg');
+  try {
+    if (el.checked && (!('Notification' in window) || (await Notification.requestPermission()) !== 'granted')) {
+      el.checked = false; out.textContent = 'Los avisos están bloqueados. Activalos en Ajustes del celular → Aplicaciones → Bitácora (o Chrome) → Notificaciones.';
+    }
+    localStorage.setItem(AVISO, el.checked ? '1' : '0');
+    if (el.checked) out.textContent = 'Avisos activados. Probalos con el botón.';
+  } catch (e) { el.checked = false; out.textContent = 'Este navegador no permite avisos.'; }
+}
+
 /* ---------- render and events ---------- */
 function render() {
   const v = $('view'), y = scrollY, start = !S.days;
@@ -447,6 +461,7 @@ function refreshCard(card, ex) {
 view.addEventListener('change', ev => {
   const el = ev.target;
   if (el.id === 'date') { if (isDate(el.value)) { date = el.value; const t = sessions().filter(s => s.date === date && dayById(s.day)); if (t.length) day = t[t.length - 1].day; render(); } return; }
+  if (el.id === 'aviso') { setNotify(el); return; }
   if (el.id === 'deload') { mutate(d => { d.deload = el.checked; }); render(); return; }
   if (el.id === 'histEx') { histEx = el.value; render(); return; }
   if (el.id === 'ddate') { if (isDate(el.value)) { diaryDate = el.value; render(); } return; }
@@ -456,7 +471,7 @@ view.addEventListener('change', ev => {
   if (el.id === 'goal') { S.goal = num(el.value) || null; save(); render(); return; }
   const x = exOf(el); if (!x) return;
   if (el.hasAttribute('data-pain')) { mutate(d => { entryOf(d, x.ex).pain = el.checked; }); refreshCard(x.card, x.ex); return; }
-  if (el.dataset.f === 'reps' && num(el.value) > 0) startRest(x.ex.rest);
+  if (el.dataset.f === 'reps' && num(el.value) > 0) startRest(x.ex.rest, x.ex);
 });
 
 view.addEventListener('submit', ev => {
@@ -475,7 +490,7 @@ view.addEventListener('click', ev => {
   if (b.hasAttribute('data-import')) { $('file').click(); return; }
   if (data.go) { tab = data.go; render(); scrollTo(0, 0); return; }
   if (data.day) { day = data.day; render(); return; }
-  if (data.rest !== undefined) { startRest(+data.rest); return; }
+  if (data.rest !== undefined) { startRest(+data.rest, exOf(b).ex); return; }
   if (b.hasAttribute('data-editex')) {
     const x = exOf(b), d = dayById(day);
     editing = { day, index: d.ex.indexOf(x.ex), back: 'train' }; tab = 'routine'; render(); scrollTo(0, 0); return;
@@ -521,6 +536,11 @@ view.addEventListener('click', ev => {
     if (navigator.share) navigator.share({ title: 'Bitácora de gimnasio', url }).catch(e => { if (e.name !== 'AbortError') show(); });
     else navigator.clipboard?.writeText(url).then(() => { $('invmsg').textContent = 'Link copiado: ' + url; }, show) ?? show();
     return;
+  }
+  if (b.id === 'avisotest') {
+    if (!notifying()) { $('amsg').textContent = 'Primero marcá la casilla de arriba y aceptá los avisos.'; return; }
+    toWorker({ type: 'rest', token: 'prueba-' + Date.now(), delay: 10000, title: 'Serie 2 de 4 · Prueba', body: 'Si lo ves en el reloj, funciona' });
+    $('amsg').textContent = 'Bloqueá el celular ahora. En 10 segundos tiene que vibrar el reloj.'; return;
   }
   if (b.id === 'csv') { copyText(csv(), $('csvOut')); return; }
   if (b.id === 'wipe') {
@@ -573,8 +593,36 @@ function beep() {
     o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.5);
   } catch (e) {}
 }
-function startRest(s) {
+/* ---------- notice at the end of the rest (the watch mirrors phone notifications) ---------- */
+const AVISO = 'gym_aviso';
+const notifying = () => { try { return localStorage.getItem(AVISO) === '1' && 'Notification' in window && Notification.permission === 'granted'; } catch (e) { return false; } };
+const toWorker = msg => navigator.serviceWorker?.ready.then(r => r.active && r.active.postMessage(msg)).catch(() => {});
+/* what comes after this rest */
+function restMessage(ex) {
+  const d = dayById(day);
+  if (!ex || !d) return { title: 'Terminó el descanso', body: 'A la serie siguiente' };
+  const c = cur(), want = e => e.type !== 'chk' && c.deload ? Math.ceil(e.sets / 2) : e.sets;
+  const count = e => c.ex[e.id] ? setCount({ type: e.type, sets: c.ex[e.id].sets }) : 0;
+  const line = (e, n) => {
+    const input = $('kg_' + e.id + '_' + n), sets = c.ex[e.id]?.sets || [], prev = lastOf(e.id, date);
+    const before = done(sets).pop(), advice = prev && advise(e, prev.entry);
+    const kg = [input && num(input.value), sets[n] && num(sets[n].kg), before && num(before.kg), advice && advice.kg].find(v => typeof v === 'number');
+    return (kg ? fmt(kg) + ' kg · ' : '') + e.lo + ' a ' + e.hi + ' repeticiones';
+  };
+  const n = count(ex);
+  if (n < want(ex)) return { title: 'Serie ' + (n + 1) + ' de ' + want(ex) + ' · ' + ex.name, body: line(ex, n) };
+  const next = d.ex.slice(d.ex.findIndex(e => e.id === ex.id) + 1).find(e => count(e) < want(e));
+  if (!next) return { title: 'Último ejercicio terminado', body: 'Buen trabajo' };
+  return { title: 'Sigue: ' + next.name, body: next.type === 'chk' ? next.sets + ' rondas' : want(next) + ' series · ' + line(next, 0) };
+}
+
+let restEx = null, restToken = '', restNext = null;
+function startRest(s, ex) {
   if (!s) return;
+  if (ex !== undefined) restEx = ex;
+  restNext = restMessage(restEx); restToken = String(Date.now());
+  $('tlabel').textContent = 'Descanso';
+  if (notifying()) toWorker(Object.assign({ type: 'rest', token: restToken, delay: s * 1000 }, restNext));
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
   end = Date.now() + s * 1000; $('timer').hidden = false; clearInterval(tick); tick = setInterval(paint, 250); awake(true); paint();
 }
@@ -582,10 +630,15 @@ function paint() {
   if (!tick) return;
   const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
   $('tleft').textContent = left ? mmss(left) : '¡Dale!';
-  if (!left) { clearInterval(tick); tick = null; awake(false); beep(); try { navigator.vibrate?.([250, 120, 250]); } catch (e) {} }
+  if (!left) {
+    clearInterval(tick); tick = null; awake(false); beep(); try { navigator.vibrate?.([250, 120, 250]); } catch (e) {}
+    $('tlabel').textContent = restNext.title;
+    /* if the phone froze the page and it wakes up late, do not notify again */
+    if (notifying() && Date.now() - end < 5000) toWorker(Object.assign({ type: 'rest', token: restToken, delay: 0 }, restNext));
+  }
 }
 $('tplus').onclick = () => startRest(Math.max(0, Math.ceil((end - Date.now()) / 1000)) + 30);
-$('tstop').onclick = () => { clearInterval(tick); tick = null; awake(false); $('timer').hidden = true; };
+$('tstop').onclick = () => { clearInterval(tick); tick = null; awake(false); $('timer').hidden = true; toWorker({ type: 'cancel' }); };
 
 /* ---------- boot ---------- */
 const persist = () => { try { navigator.storage?.persist?.(); } catch (e) {} };
