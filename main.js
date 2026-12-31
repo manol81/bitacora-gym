@@ -370,6 +370,19 @@ async function shareBackup() {
   try { await navigator.share({ files: [f] }); S.lastBackup = Date.now(); save(); render(); }
   catch (e) { if (e.name !== 'AbortError') { download(); $('imsg').textContent = 'No se pudo compartir: la descargué.'; } }
 }
+function saveFile(f) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function sendReport(share) {
+  const f = new File([fullReport()], 'informe-entrenamiento-' + today() + '.txt', { type: 'text/plain' }), out = $('reportOut');
+  if (share && navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f] }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  saveFile(f); out.textContent = 'Guardado en Descargas como ' + f.name + '.';
+}
 function csv() {
   let t = 'fecha;dia;ejercicio;serie;kg;repeticiones;molestia\n';
   const names = exNames();
@@ -534,6 +547,8 @@ view.addEventListener('click', ev => {
   if (b.hasAttribute('data-addphoto')) { $('photo').click(); return; }
   if (data.delphoto) { if (confirm('¿Borrar esta foto?')) photoTx('readwrite', s => s.delete(data.delphoto)).then(paintPhotos); return; }
   if (b.hasAttribute('data-report')) { copyText(reportText(), $('reportOut')); return; }
+  if (b.hasAttribute('data-fullshare')) { sendReport(true); return; }
+  if (b.hasAttribute('data-fulldown')) { sendReport(false); return; }
   if (data.delsession) { if (confirm('¿Borrar este entrenamiento?')) { delete S.sessions[data.delsession]; save(); render(); } return; }
   if (data.delmeasure) { if (confirm('¿Borrar esta medida?')) { delete S.measures[data.delmeasure]; save(); render(); } return; }
 

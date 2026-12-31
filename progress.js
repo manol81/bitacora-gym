@@ -68,7 +68,7 @@ function viewSummary() {
   h += '<div class="card"><h3>Series por semana</h3>' + bars(weeks.map(x => ({ v: x.sets, show: x.sets, label: label(x) })), 'Series por semana') +
     '<h3>Volumen por semana</h3>' + bars(weeks.map(x => ({ v: x.volume, show: Math.round(x.volume / 100) / 10 + 't', label: label(x) })), 'Volumen por semana') + '</div>';
   h += '<div class="card"><h3>Constancia</h3>' + calendar() + '</div>';
-  h += '<div class="card"><h3>Informe para tu entrenador</h3><p class="note">Resume las últimas 4 semanas en texto, para pegarlo en un chat.</p><p class="row"><button type="button" class="primary" data-report>Copiar informe</button></p><div id="reportOut"></div></div>';
+  h += '<div class="card"><h3>Informe para tu entrenador</h3><p class="note">El completo es un archivo con tu rutina, series, medidas y hábitos, para adjuntar en un chat. No lleva fotos. El resumen es texto corto de 4 semanas.</p><p class="row"><button type="button" class="primary" data-fullshare>Compartir completo</button><button type="button" data-fulldown>Descargarlo</button><button type="button" data-report>Copiar resumen</button></p><div id="reportOut"></div></div>';
   return h;
 }
 function tipsCard() {

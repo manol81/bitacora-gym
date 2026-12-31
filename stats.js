@@ -199,3 +199,50 @@ function reportText() {
   if (tips.length) { l.push('', 'Observaciones:'); tips.forEach(x => l.push('- ' + x.text)); }
   return l.join('\n');
 }
+
+/* Everything a coach needs to review the progress, as one text file. Photos are left out. */
+function fullReport() {
+  const t = today(), from = addDays(weekStart(t), -77), g = S.profile, l = [];
+  const n = v => v === null || v === undefined ? '—' : fmt(v);
+  l.push('INFORME COMPLETO DE ENTRENAMIENTO · ' + t, '');
+  l.push('PERFIL Y METAS', '- Altura ' + n(g.height) + ' cm · proteína ' + n(g.protein) + ' g/día · sueño ' + n(g.sleep) + ' h · pasos ' + n(g.steps) + ' · cardio ' + n(g.cardio) + ' min/semana · tope ' + n(g.drinks) + ' tragos/semana' + (S.goal ? ' · meta de cintura ' + fmt(S.goal) + ' cm' : ''));
+  if (S.notes) l.push('', 'NOTAS', S.notes);
+  l.push('', 'RUTINA ACTUAL');
+  days().forEach(d => {
+    l.push([d.weekday, d.name, d.place].filter(Boolean).join(' · '));
+    d.ex.forEach(e => l.push('  - ' + e.name + ': ' + (e.type === 'chk' ? e.sets + (e.sets === 1 ? ' ronda' : ' rondas') : e.sets + ' × ' + e.lo + '-' + e.hi + ', descanso ' + mmss(e.rest) + (e.unit ? ', ' + e.unit : '') + (e.max ? ', tope ' + fmt(e.max) : '')) + (e.note ? ' · ' + e.note : '')));
+  });
+  const names = exNames(), list = trained().filter(s => s.date >= from);
+  l.push('', 'SESIONES (últimas 12 semanas; cada serie es kg×repeticiones)');
+  list.forEach(s => {
+    const min = minutesOf(s);
+    l.push(s.date + ' · ' + (dayById(s.day)?.name || s.dayName) + (s.deload ? ' · descarga' : '') + (min ? ' · ' + min + ' min' : ''));
+    Object.entries(s.ex).forEach(([id, e]) => {
+      if (!setCount(e)) return;
+      l.push('  - ' + (names[id] || e.name) + ': ' + (e.type === 'chk' ? setCount(e) + (setCount(e) === 1 ? ' ronda' : ' rondas') : done(e.sets).map(x => fmt(num(x.kg) || 0) + '×' + fmt(num(x.reps))).join(' ')) + (e.pain ? ' · MOLESTIA' : ''));
+    });
+  });
+  if (!list.length) l.push('(sin sesiones anotadas)');
+  l.push('', 'MEJOR MARCA DE CADA EJERCICIO (desde el principio)');
+  Object.keys(names).forEach(id => {
+    const h = exHistory(id); if (!h.length) return;
+    let best = null;
+    h.forEach(r => done(r.sets).forEach(x => { const kg = num(x.kg) || 0, reps = num(x.reps); if (!best || kg > best.kg || (kg === best.kg && reps > best.reps)) best = { kg, reps, date: r.date }; }));
+    if (best) l.push('- ' + names[id] + ': ' + fmt(best.kg) + '×' + fmt(best.reps) + ' (' + best.date + '), ' + h.length + (h.length === 1 ? ' sesión' : ' sesiones') + ' desde ' + h[0].date);
+  });
+  l.push('', 'MEDIDAS');
+  medidas().forEach(x => l.push('- ' + x.date + ': ' + BODY.filter(([k]) => x[k] !== null && x[k] !== undefined).map(([k, label, unit]) => label.toLowerCase() + ' ' + fmt(x[k]) + (unit ? ' ' + unit : '')).join(', ')));
+  if (!medidas().length) l.push('(sin medidas anotadas)');
+  l.push('', 'DIARIO (últimas 8 semanas)');
+  const diary = Object.entries(S.log).filter(([d]) => d > addDays(t, -56)).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  diary.forEach(([d, x]) => {
+    const got = HABITS.filter(([k]) => x[k] !== null && x[k] !== undefined).map(([k, label]) => label.split(' (')[0].toLowerCase() + ' ' + fmt(x[k]));
+    if (x.proteinOk) got.push('llegó a la proteína');
+    if (x.creatine) got.push('creatina');
+    if (got.length) l.push('- ' + d + ': ' + got.join(', '));
+  });
+  if (!diary.length) l.push('(sin días anotados)');
+  const tips = insights();
+  if (tips.length) { l.push('', 'OBSERVACIONES DE LA APP'); tips.forEach(x => l.push('- ' + x.text)); }
+  return l.join('\n');
+}

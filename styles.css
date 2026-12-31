@@ -141,3 +141,4 @@ body.gym #timer{bottom:calc(10px + env(safe-area-inset-bottom))}
 body.gym #timer strong{font-size:46px}
 body.gym header{display:none}
 body.gym{padding-top:calc(10px + env(safe-area-inset-top))}
+#mform h3{margin:16px 0 8px}

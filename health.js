@@ -1,8 +1,20 @@
 'use strict';
 /* "Diario" (daily habits) and "Cuerpo" (measures and progress photos). */
+/* key, label, unit, group (scale or tape), how to measure */
 const BODY = [
-  ['weight', 'Peso', 'kg'], ['waist', 'Cintura', 'cm'], ['fat', 'Grasa', '%'], ['muscle', 'Músculo esquelético', 'kg'],
-  ['visceral', 'Grasa visceral', ''], ['chest', 'Pecho', 'cm'], ['arm', 'Brazo', 'cm'], ['thigh', 'Muslo', 'cm'], ['hip', 'Cadera', 'cm']
+  ['weight', 'Peso', 'kg', 'balanza'], ['fat', 'Grasa', '%', 'balanza'], ['muscle', 'Músculo esquelético', 'kg', 'balanza'], ['visceral', 'Grasa visceral', '', 'balanza'],
+  ['neck', 'Cuello', 'cm', 'cinta', 'Debajo de la nuez, mirando al frente.'],
+  ['shoulders', 'Hombros', 'cm', 'cinta', 'Por la parte más ancha, rodeando los deltoides, brazos relajados. Ayuda que mida otra persona.'],
+  ['chest', 'Pecho', 'cm', 'cinta', 'A la altura de los pezones, después de soltar el aire normalmente.'],
+  ['arm', 'Brazo der.', 'cm', 'cinta', 'Bíceps contraído, en la parte más gruesa.'],
+  ['arm_l', 'Brazo izq.', 'cm', 'cinta', 'Igual que el derecho.'],
+  ['forearm', 'Antebrazo', 'cm', 'cinta', 'Parte más gruesa, con el brazo extendido y el puño cerrado.'],
+  ['waist', 'Cintura', 'cm', 'cinta', 'A la altura del ombligo, sin meter la panza.'],
+  ['hip', 'Cadera', 'cm', 'cinta', 'Por la parte más ancha de los glúteos, pies juntos.'],
+  ['thigh', 'Muslo der.', 'cm', 'cinta', 'A mitad de camino entre la ingle y la rodilla, de pie y relajado.'],
+  ['thigh_l', 'Muslo izq.', 'cm', 'cinta', 'Igual que el derecho.'],
+  ['calf', 'Pantorrilla der.', 'cm', 'cinta', 'Parte más gruesa, de pie con el peso en las dos piernas.'],
+  ['calf_l', 'Pantorrilla izq.', 'cm', 'cinta', 'Igual que la derecha.']
 ];
 const HABITS = [
   ['sleep', 'Sueño (horas)', 'decimal'], ['steps', 'Pasos', 'numeric'], ['cardio', 'Cardio (minutos)', 'numeric'],
@@ -53,7 +65,7 @@ function viewBody() {
   const change = (k, unit) => { const s = series(k); if (s.length < 2) return ''; const d = Math.round((s[s.length - 1].v - s[0].v) * 10) / 10; return (d > 0 ? '+' : '') + fmt(d) + ' ' + unit + ' desde ' + nice(s[0].d); };
   if (has.length) {
     const weight = latest('weight'), waist = latest('waist'), fat = latest('fat');
-    h += '<div class="card"><h2>Hoy estás así</h2><div class="tiles">' + has.map(([k, label, unit]) => tile(fmt(latest(k)) + (unit ? ' ' + unit : ''), label.toLowerCase(), change(k, unit))).join('');
+    h += '<div class="card"><h2>Hoy estás así</h2><div class="tiles">' + has.filter(x => x[3] === 'balanza' || x[0] === 'waist').map(([k, label, unit]) => tile(fmt(latest(k)) + (unit ? ' ' + unit : ''), label.toLowerCase(), change(k, unit))).join('');
     if (weight && h_) h += tile(fmt(Math.round(weight / (h_ / 100) ** 2 * 10) / 10), 'IMC');
     if (waist && h_) h += tile(fmt(Math.round(waist / h_ * 100) / 100), 'cintura / altura', 'ideal: menos de 0,5');
     if (weight && fat) h += tile(fmt(Math.round(weight * fat / 100 * 10) / 10) + ' kg', 'masa grasa') + tile(fmt(Math.round(weight * (100 - fat) / 100 * 10) / 10) + ' kg', 'masa magra');
@@ -64,10 +76,20 @@ function viewBody() {
       chart(series(bodyMetric), { goal: bodyMetric === 'waist' ? S.goal : null, label: 'Evolución de medidas' }) +
       (bodyMetric === 'weight' && wt !== null ? '<p class="note">Tendencia: ' + (wt > 0 ? '+' : '') + fmt(Math.round(wt * 100) / 100) + ' kg por semana.</p>' : '') +
       (bodyMetric === 'waist' && S.goal && waist ? '<p class="note">' + (waist > S.goal ? 'Faltan ' + fmt(waist - S.goal) + ' cm para tu meta de ' + fmt(S.goal) + '.' : 'Llegaste a tu meta de ' + fmt(S.goal) + ' cm.') + '</p>' : '') + '</div>';
+    const tape = has.filter(x => x[3] === 'cinta');
+    if (tape.length) h += '<div class="card"><h3>Medidas con cinta</h3><div class="scroll"><table><tr><th></th><th>Primera</th><th>Última</th><th>Cambio</th></tr>' +
+      tape.map(([k, label]) => {
+        const v = series(k), d = Math.round((v[v.length - 1].v - v[0].v) * 10) / 10;
+        return '<tr><th>' + label + '</th><td>' + fmt(v[0].v) + '</td><td>' + fmt(v[v.length - 1].v) + '</td><td>' + (v.length < 2 ? '—' : (d > 0 ? '+' : '') + fmt(d) + ' cm') + '</td></tr>';
+      }).join('') + '</table></div></div>';
   }
-  h += '<div class="card"><h2>Anotar medidas</h2><form id="mform"><div class="fields"><label class="wide">Fecha<input type="date" id="mdate" value="' + today() + '"></label>' +
-    BODY.map(([k, label, unit]) => '<label>' + label + (unit ? ' (' + unit + ')' : '') + '<input type="text" inputmode="decimal" id="m_' + k + '" autocomplete="off"></label>').join('') +
-    '</div><p class="note">Completá las que tengas. Cintura a la altura del ombligo; peso al levantarte.</p><button class="primary" type="submit">Guardar medidas</button> <span id="mmsg" class="note" role="status"></span></form></div>';
+  const field = ([k, label, unit]) => { const last = latest(k); return '<label>' + label + (unit ? ' (' + unit + ')' : '') + '<input type="text" inputmode="decimal" id="m_' + k + '" autocomplete="off"' + (last === null ? '' : ' placeholder="antes ' + fmt(last) + '"') + '></label>'; };
+  h += '<div class="card"><h2>Anotar medidas</h2><form id="mform"><div class="fields"><label class="wide">Fecha<input type="date" id="mdate" value="' + today() + '"></label></div>' +
+    '<h3>Con cinta métrica</h3><div class="fields">' + BODY.filter(x => x[3] === 'cinta').map(field).join('') + '</div>' +
+    '<h3>De la balanza</h3><div class="fields">' + BODY.filter(x => x[3] === 'balanza').map(field).join('') + '</div>' +
+    '<details><summary>Cómo medirte</summary><p>A la mañana, en ayunas, antes de entrenar y siempre igual. La cinta apoyada en la piel, sin apretar. Cada 2 a 4 semanas alcanza.</p><ul>' +
+    BODY.filter(x => x[4]).map(x => '<li><b>' + x[1] + ':</b> ' + x[4] + '</li>').join('') + '</ul></details>' +
+    '<p class="note">Completá las que tengas.</p><button class="primary" type="submit">Guardar medidas</button> <span id="mmsg" class="note" role="status"></span></form></div>';
   h += '<div class="card"><h3>Meta de cintura</h3><p class="row"><input type="text" inputmode="decimal" id="goal" size="5" value="' + fmt(S.goal) + '" aria-label="Meta de cintura en centímetros"> cm (vacío = sin meta)</p></div>';
   h += '<div class="card" id="photos"><h2>Fotos de progreso</h2><p class="note">Quedan solo en este teléfono. Una vez por mes, misma luz, misma distancia y relajado.</p>' +
     '<p class="chips">' + ['frente', 'perfil', 'espalda'].map(p => '<button type="button" class="small" data-pose="' + p + '" aria-pressed="' + (p === photoPose) + '">' + p[0].toUpperCase() + p.slice(1) + '</button>').join('') + '</p>' +

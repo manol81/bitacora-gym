@@ -7,7 +7,8 @@ Web app para anotar series, pesos y repeticiones desde el celular.
 - Modo gimnasio (una serie por pantalla), cambio de ejercicio por otro del mismo músculo y series de calentamiento calculadas.
 - Aviso al terminar el descanso, que un reloj puede replicar desde el celular.
 - Reportes: resumen semanal, series por músculo, récords, 1RM estimado y observaciones.
-- Diario de hábitos, medidas corporales y fotos de progreso.
+- Diario de hábitos, medidas corporales (balanza y cinta métrica) y fotos de progreso.
+- Informe completo en un archivo de texto, para revisarlo con un entrenador.
 - Funciona sin internet después de abrirla una vez y se puede instalar.
 - **Los datos quedan en el teléfono de cada persona.** No hay cuentas ni servidor. La copia de seguridad es un archivo.
 
