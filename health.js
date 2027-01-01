@@ -57,10 +57,74 @@ function setHabit(el) {
   save();
 }
 
+/* ---------- weekly check: weight and waist decide whether to touch the calories ---------- */
+function checkIn() {
+  const t = today(), g = S.profile, weight = series('weight'), waist = series('waist');
+  const mean = (a, b) => avg(weight.filter(x => x.d > addDays(t, -a) && x.d <= addDays(t, -b)).map(x => x.v));
+  const r = { week: mean(7, 0), before: mean(14, 7), rate: null, waist: null, dWaist: null, delta: 0, kind: 'info', ready: false, notes: [], text: '' };
+  const recent = weight.filter(x => x.d > addDays(t, -29)), last = recent[recent.length - 1];
+  if (last && last.d >= addDays(t, -10) && recent.length >= 4) r.rate = trend(recent, 28);
+  const end = waist[waist.length - 1];
+  if (end && end.d >= addDays(t, -21)) {
+    r.waist = end.v;
+    const days = x => (toDate(end.d) - toDate(x.d)) / 864e5;
+    /* compare with the measurement closest to four weeks earlier */
+    const ref = waist.filter(x => days(x) >= 14 && days(x) <= 49).sort((a, b) => Math.abs(days(a) - 28) - Math.abs(days(b) - 28))[0];
+    if (ref) r.dWaist = Math.round((end.v - ref.v) * 10) / 10;
+  }
+  if (r.rate === null || r.dWaist === null) {
+    r.text = 'Para saber si conviene cambiar las calorías necesito ' + [r.rate === null ? 'tu peso al levantarte 2 o 3 veces por semana durante 2 semanas' : '', r.dWaist === null ? 'la cintura medida dos veces, con 2 semanas de diferencia' : ''].filter(Boolean).join(' y ') + '.';
+    return r;
+  }
+  r.ready = true;
+  const pct = r.rate / last.v * 100, kilo = fmt(Math.abs(Math.round(r.rate * 100) / 100)), cutting = S.goal && r.waist > S.goal;
+  const say = (kind, delta, text) => { r.kind = kind; r.delta = delta; r.text = text; };
+  const since = g.kcalAt ? Math.floor((Date.now() - g.kcalAt) / 864e5) : null;
+  if (since !== null && since < 14) say('info', 0, 'Cambiaste las calorías hace ' + since + (since === 1 ? ' día' : ' días') + ': esperá a cumplir 14 antes de tocarlas de nuevo.');
+  else if (pct < -0.8) say('warn', 200, 'Bajás rápido (' + kilo + ' kg por semana) y así se pierde músculo.');
+  else if (cutting) {
+    if (r.dWaist <= -0.5) say('good', 0, 'La cintura bajó ' + fmt(-r.dWaist) + ' cm: vas bien, no cambies nada.');
+    else if (r.dWaist >= 1 || pct > 0.25) say('warn', -200, 'El peso o la cintura están subiendo.');
+    else if (pct <= -0.2) say('good', 0, 'El peso baja a buen ritmo. La cintura suele tardar un poco más: no cambies nada.');
+    else if ((toDate(last.d) - toDate(recent[0].d)) / 864e5 >= 20) say('warn', -200, 'Peso y cintura sin cambios hace 3 semanas.');
+    else say('info', 0, 'Todavía es pronto para decidir: seguí igual una semana más.');
+  } else {
+    if (r.dWaist >= 1.5 || pct > 0.5) say('warn', -150, 'Estás subiendo rápido: buena parte sería grasa.');
+    else if (pct < 0.05) say('warn', 150, 'El peso no sube, y para ganar músculo suele hacer falta comer un poco más.');
+    else say('good', 0, 'Subís a un ritmo parejo: no cambies nada.');
+  }
+  if (r.delta) {
+    const floor = Math.round(last.v * 22 / 50) * 50;
+    if (r.delta < 0 && g.kcal && g.kcal + r.delta < floor) { r.delta = 0; r.text += ' Ya estás en pocas calorías: no bajes más, sumá pasos o cardio y consultalo con un nutricionista.'; }
+    else r.text += g.kcal ? ' Probá pasar de ' + g.kcal + ' a ' + (g.kcal + r.delta) + ' kcal por día.' : ' Probá con unas ' + Math.abs(r.delta) + ' kcal ' + (r.delta > 0 ? 'más' : 'menos') + ' por día.';
+  }
+  /* things that explain a stall better than the calorie number */
+  const log = Object.entries(S.log).filter(([d]) => d > addDays(t, -14)).map(([, v]) => v);
+  const sleep = log.map(x => x.sleep).filter(v => v !== null && v !== undefined);
+  if (sleep.length >= 4 && avg(sleep) < g.sleep - 0.5) r.notes.push('Dormiste ' + fmt(Math.round(avg(sleep) * 10) / 10) + ' h de promedio: eso frena el progreso.');
+  const food = log.filter(x => x.proteinOk || x.protein);
+  if (food.length >= 5 && food.filter(proteinOk).length < food.length * 0.6) r.notes.push('Llegaste a la proteína ' + food.filter(proteinOk).length + ' de ' + food.length + ' días anotados.');
+  const drinks = Object.entries(S.log).filter(([d]) => d > addDays(t, -7)).reduce((a, [, v]) => a + (v.drinks || 0), 0);
+  if (drinks > g.drinks) r.notes.push('En 7 días tomaste ' + fmt(drinks) + ' tragos; tu tope es ' + fmt(g.drinks) + '.');
+  return r;
+}
+function checkCard() {
+  const c = checkIn(), now = (S.measures[today()] || {}).weight, sign = v => (v > 0 ? '+' : '') + fmt(Math.round(v * 100) / 100);
+  let tiles = '';
+  if (c.week !== null) tiles += tile(fmt(Math.round(c.week * 10) / 10) + ' kg', 'peso, promedio de 7 días', c.before === null ? '' : sign(Math.round((c.week - c.before) * 10) / 10) + ' kg vs. la anterior');
+  if (c.rate !== null) tiles += tile(sign(c.rate) + ' kg', 'por semana', 'tendencia de 4 semanas');
+  if (c.waist !== null) tiles += tile(fmt(c.waist) + ' cm', 'cintura', c.dWaist === null ? '' : sign(c.dWaist) + ' cm');
+  return '<div class="card"><h2>Chequeo semanal</h2>' + (tiles ? '<div class="tiles">' + tiles + '</div>' : '') +
+    '<p class="tip ' + c.kind + '">' + esc(c.text) + '</p>' + c.notes.map(n => '<p class="tip warn">' + esc(n) + '</p>').join('') +
+    (c.delta ? '<p><button type="button" data-kcaldone="' + c.delta + '">Ya apliqué el cambio</button></p>' : '') +
+    '<p class="row"><label for="wtoday">Peso de hoy (kg)</label><input type="text" inputmode="decimal" id="wtoday" size="6" autocomplete="off" value="' + fmt(now) + '"><button type="button" class="primary" data-weigh>Guardar peso</button></p>' +
+    '<p class="note">Pesate al levantarte, después del baño y sin desayunar. Un día suelto no dice nada: cuenta el promedio. La cinta puede variar 1 cm de una medición a otra. Es una guía general, no reemplaza a un nutricionista.</p></div>';
+}
+
 /* ---------- body ---------- */
 function viewBody() {
   const m = medidas(), has = BODY.filter(([k]) => series(k).length), h_ = S.profile.height;
-  let h = '';
+  let h = checkCard();
   const latest = k => { const s = series(k); return s.length ? s[s.length - 1].v : null; };
   const change = (k, unit) => { const s = series(k); if (s.length < 2) return ''; const d = Math.round((s[s.length - 1].v - s[0].v) * 10) / 10; return (d > 0 ? '+' : '') + fmt(d) + ' ' + unit + ' desde ' + nice(s[0].d); };
   if (has.length) {
@@ -71,7 +135,7 @@ function viewBody() {
     if (weight && fat) h += tile(fmt(Math.round(weight * fat / 100 * 10) / 10) + ' kg', 'masa grasa') + tile(fmt(Math.round(weight * (100 - fat) / 100 * 10) / 10) + ' kg', 'masa magra');
     h += '</div>' + (fat || latest('muscle') ? '<p class="note">Grasa y músculo de balanza casera son aproximados: mirá la tendencia de meses.</p>' : '') + '</div>';
     if (!has.some(([k]) => k === bodyMetric)) bodyMetric = has[0][0];
-    const wt = trend(series('weight'), 35);
+    const wt = trend(series('weight'), 28);
     h += '<div class="card"><h2>Evolución</h2><p class="chips">' + has.map(([k, label]) => '<button type="button" class="small" data-bmetric="' + k + '" aria-pressed="' + (k === bodyMetric) + '">' + label + '</button>').join('') + '</p>' +
       chart(series(bodyMetric), { goal: bodyMetric === 'waist' ? S.goal : null, label: 'Evolución de medidas' }) +
       (bodyMetric === 'weight' && wt !== null ? '<p class="note">Tendencia: ' + (wt > 0 ? '+' : '') + fmt(Math.round(wt * 100) / 100) + ' kg por semana.</p>' : '') +

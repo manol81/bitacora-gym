@@ -16,13 +16,14 @@ const isDone = ex => setCount({ type: ex.type, sets: entrySets(ex) }) >= wantSet
 /* ---------- warm-up ---------- */
 const COMPOUND = /press(?! franc)|remo|jal[oó]n|sentadilla|squat|hack|prensa|hip thrust|peso muerto|rumano|militar|b[uú]lgara|zancada/;
 const isCompound = e => e.type === 'kg' && COMPOUND.test(e.name.toLowerCase()) && !/gemelo|pallof/i.test(e.name);
-/* three rising sets before the first big exercise of a muscle, one before the next ones */
+/* three rising sets before the first big exercise of a muscle, one before the next ones.
+   With a rising staircase the first sets already warm up: one light set is enough. */
 function warmup(ex, kg) {
   if (!(kg > 0) || !isCompound(ex)) return [];
   const list = sessionEx(), muscle = e => musclesOf(e.id, e.name)[0]?.[0];
   const first = !list.slice(0, list.findIndex(e => e.id === ex.id)).some(e => isCompound(e) && muscle(e) === muscle(ex));
-  const step = ex.step || 2.5, out = [];
-  (first ? [[0.5, 8], [0.7, 5], [0.85, 3]] : [[0.7, 5]]).forEach(([part, reps]) => {
+  const step = ex.step || 2.5, out = [], low = planned(ex, 0), stairs = low !== null && planned(ex, wantSets(ex) - 1) > low;
+  (stairs ? (first ? [[0.6, 8]] : []) : first ? [[0.5, 8], [0.7, 5], [0.85, 3]] : [[0.7, 5]]).forEach(([part, reps]) => {
     const w = Math.round(kg * part / step) * step;
     if (w > 0 && w < kg && !out.some(x => x.w === w)) out.push({ w, reps });
   });
@@ -114,10 +115,8 @@ function draftFor(ex) {
   if (gym.draft?.key === key) return gym.draft;
   const prev = lastOf(ex.id, date), adv = prev && advise(ex, prev.entry), sets = entrySets(ex);
   const last = done(sets).pop(), before = prev && done(prev.entry.sets)[n];
-  const suggested = adv && (cur().deload && adv.kind === 'up' ? Math.max(...done(prev.entry.sets).map(s => num(s.kg) || 0)) : adv.kg);
-  const kg = [sets[n] && num(sets[n].kg), last && num(last.kg), suggested, ex.type === 'pc' ? 0 : null].find(v => typeof v === 'number');
-  const reps = last ? num(last.reps) : adv && adv.kind !== 'up' && before ? num(before.reps) : ex.lo;
-  return (gym.draft = { key, kg: kg === undefined ? null : kg, reps });
+  const reps = adv && adv.kind !== 'up' && before ? num(before.reps) : last ? num(last.reps) : ex.lo;
+  return (gym.draft = { key, kg: proposedKg(ex, n), reps, rir: null });
 }
 function stepper(field, label, value, mode) {
   return '<div class="stepper"><span>' + esc(label) + '</span><button type="button" data-gstep="' + field + '" data-dir="-1" aria-label="Bajar ' + esc(label) + '">−</button>' +
@@ -142,10 +141,13 @@ function viewGym() {
     if (chk) h += (ex.note ? '<p class="target">' + esc(ex.note) + '</p>' : '') + '<button type="button" class="primary huge" data-gdone>Ronda hecha</button>';
     else {
       const d = draftFor(ex), prev = lastOf(ex.id, date), adv = prev && advise(ex, prev.entry);
+      const plan = Array.from({ length: want }, (_, k) => planned(ex, k));
       h += '<p class="target">' + ex.lo + ' a ' + ex.hi + ' repeticiones · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>' +
+        (plan.some(k => k !== plan[0]) ? '<p class="target">Escalera de hoy: ' + kgText(plan) + ' kg</p>' : '') +
         (n === 0 ? '<p class="warm" data-warm>' + warmText(ex, d.kg) + '</p>' : '') +
         (adv ? '<p class="why">' + esc(cur().deload ? 'Semana de descarga: lejos del fallo.' : adv.why) + '</p>' : '<p class="why">Primera vez: elegí un peso que te deje 2 o 3 repeticiones de sobra.</p>') +
         stepper('kg', ex.unit || 'kg', d.kg, 'decimal') + stepper('reps', 'repeticiones', d.reps, 'numeric') +
+        '<p class="rirq">¿Cuántas más te salían? <small>Lo ideal: 1 o 2</small></p><div class="rir">' + [0, 1, 2, 3].map(v => '<button type="button" data-grir="' + v + '" aria-pressed="' + (d.rir === v) + '">' + (v === 3 ? '3+' : v) + '</button>').join('') + '</div>' +
         '<button type="button" class="primary huge" data-gdone>Serie hecha</button><p id="gmsg" class="note warn" role="alert"></p>' +
         (prev ? '<p class="last">Última vez, ' + nice(prev.date) + ': ' + done(prev.entry.sets).map(s => fmt(num(s.kg) || 0) + ' × ' + fmt(num(s.reps))).join(' · ') + '</p>' : '');
     }
@@ -160,6 +162,7 @@ function viewGym() {
 function gymDone() {
   const ex = sessionEx()[gym.i], n = setIndex(ex), chk = ex.type === 'chk';
   let kg = null, reps = null;
+  const rir = chk ? null : draftFor(ex).rir;
   if (!chk) {
     kg = num($('g_kg').value); reps = num($('g_reps').value);
     if (!(reps > 0)) { $('gmsg').textContent = 'Poné cuántas repeticiones hiciste.'; return; }
@@ -168,7 +171,7 @@ function gymDone() {
   mutate(d => {
     const e = entryOf(d, ex);
     while (e.sets.length < n) e.sets.push(chk ? { done: false } : { kg: null, reps: null });
-    e.sets[n] = chk ? { done: true } : { kg, reps };
+    e.sets[n] = chk ? { done: true } : Object.assign({ kg, reps }, rir === null ? {} : { rir });
   });
   gym.draft = null;
   if (!chk) startRest(ex.rest, ex);
@@ -182,7 +185,7 @@ function gymUndo() {
   const was = entrySets(ex)[n];
   mutate(d => { const e = entryOf(d, ex); e.sets[n] = ex.type === 'chk' ? { done: false } : { kg: e.sets[n].kg, reps: null }; });
   /* the values of the removed set stay on screen, ready to correct */
-  gym.draft = ex.type === 'chk' ? null : { key: ex.id + ':' + n, kg: num(was.kg), reps: num(was.reps) };
+  gym.draft = ex.type === 'chk' ? null : { key: ex.id + ':' + n, kg: num(was.kg), reps: num(was.reps), rir: num(was.rir) };
   render();
 }
 function gymStep(field, dir) {

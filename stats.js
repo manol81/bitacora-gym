@@ -142,17 +142,8 @@ function insights() {
   });
 
   /* body */
-  const weight = series('weight'), waist = series('waist'), wt = trend(weight, 35), cutting = S.goal && waist.length && waist[waist.length - 1].v > S.goal;
-  if (wt !== null && weight[weight.length - 1].d >= addDays(t, -10)) {
-    const pct = wt / weight[weight.length - 1].v * 100;
-    if (pct < -0.8) add('warn', 'Estás bajando ' + fmt(Math.abs(Math.round(wt * 100) / 100)) + ' kg por semana. Es rápido: sumá unas 200 kcal.');
-    else if (cutting && pct <= -0.2) add('good', 'El peso baja a buen ritmo: ' + fmt(Math.abs(Math.round(wt * 100) / 100)) + ' kg por semana.');
-    else if (cutting && pct > -0.1) {
-      const wa = trend(waist, 35);
-      if (wa !== null && wa < -0.1) add('good', 'El peso casi no cambia y la cintura baja. Buena señal: no toques nada.');
-      else add('warn', 'Peso sin cambios hace 3 semanas o más. Revisá porciones y tragos, o restá 200 kcal.');
-    }
-  }
+  const waist = series('waist'), cutting = S.goal && waist.length && waist[waist.length - 1].v > S.goal;
+  const check = checkIn(); if (check.ready) add(check.kind, check.text);
   if (cutting && waist.length > 1) {
     const first = waist[0], end = waist[waist.length - 1], weeks = (toDate(end.d) - toDate(first.d)) / (7 * 864e5);
     const rate = weeks >= 4 ? (first.v - end.v) / weeks : 0;
@@ -205,7 +196,7 @@ function fullReport() {
   const t = today(), from = addDays(weekStart(t), -77), g = S.profile, l = [];
   const n = v => v === null || v === undefined ? '—' : fmt(v);
   l.push('INFORME COMPLETO DE ENTRENAMIENTO · ' + t, '');
-  l.push('PERFIL Y METAS', '- Altura ' + n(g.height) + ' cm · proteína ' + n(g.protein) + ' g/día · sueño ' + n(g.sleep) + ' h · pasos ' + n(g.steps) + ' · cardio ' + n(g.cardio) + ' min/semana · tope ' + n(g.drinks) + ' tragos/semana' + (S.goal ? ' · meta de cintura ' + fmt(S.goal) + ' cm' : ''));
+  l.push('PERFIL Y METAS', '- Altura ' + n(g.height) + ' cm · proteína ' + n(g.protein) + ' g/día · calorías ' + (g.kcal ? g.kcal + ' kcal/día' : '—') + ' · sueño ' + n(g.sleep) + ' h · pasos ' + n(g.steps) + ' · cardio ' + n(g.cardio) + ' min/semana · tope ' + n(g.drinks) + ' tragos/semana' + (S.goal ? ' · meta de cintura ' + fmt(S.goal) + ' cm' : ''));
   if (S.notes) l.push('', 'NOTAS', S.notes);
   l.push('', 'RUTINA ACTUAL');
   days().forEach(d => {
@@ -213,13 +204,16 @@ function fullReport() {
     d.ex.forEach(e => l.push('  - ' + e.name + ': ' + (e.type === 'chk' ? e.sets + (e.sets === 1 ? ' ronda' : ' rondas') : e.sets + ' × ' + e.lo + '-' + e.hi + ', descanso ' + mmss(e.rest) + (e.unit ? ', ' + e.unit : '') + (e.max ? ', tope ' + fmt(e.max) : '')) + (e.note ? ' · ' + e.note : '')));
   });
   const names = exNames(), list = trained().filter(s => s.date >= from);
-  l.push('', 'SESIONES (últimas 12 semanas; cada serie es kg×repeticiones)');
+  const check = checkIn();
+  l.push('', 'CHEQUEO SEMANAL', '- ' + check.text);
+  check.notes.forEach(x => l.push('- ' + x));
+  l.push('', 'SESIONES (últimas 12 semanas; cada serie es kg×repeticiones, y entre paréntesis las que sobraron: 3 = 3 o más)');
   list.forEach(s => {
     const min = minutesOf(s);
     l.push(s.date + ' · ' + (dayById(s.day)?.name || s.dayName) + (s.deload ? ' · descarga' : '') + (min ? ' · ' + min + ' min' : ''));
     Object.entries(s.ex).forEach(([id, e]) => {
       if (!setCount(e)) return;
-      l.push('  - ' + (names[id] || e.name) + ': ' + (e.type === 'chk' ? setCount(e) + (setCount(e) === 1 ? ' ronda' : ' rondas') : done(e.sets).map(x => fmt(num(x.kg) || 0) + '×' + fmt(num(x.reps))).join(' ')) + (e.pain ? ' · MOLESTIA' : ''));
+      l.push('  - ' + (names[id] || e.name) + ': ' + (e.type === 'chk' ? setCount(e) + (setCount(e) === 1 ? ' ronda' : ' rondas') : done(e.sets).map(x => fmt(num(x.kg) || 0) + '×' + fmt(num(x.reps)) + (num(x.rir) === null ? '' : '(' + num(x.rir) + ')')).join(' ')) + (e.pain ? ' · MOLESTIA' : ''));
     });
   });
   if (!list.length) l.push('(sin sesiones anotadas)');

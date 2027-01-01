@@ -1,5 +1,5 @@
 /* Offline support. To publish a change, raise the number in CACHE. */
-const CACHE = 'bitacora-v5';
+const CACHE = 'bitacora-v6';
 const FILES = [
   './', 'index.html', 'styles.css', 'templates.js', 'library.js', 'stats.js', 'progress.js', 'health.js', 'gym.js', 'main.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png',

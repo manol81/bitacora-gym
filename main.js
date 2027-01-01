@@ -22,7 +22,7 @@ const clamp = (v, lo, hi, def) => { const n = num(v); return n === null ? def : 
 
 /* ---------- data ---------- */
 const KEY = 'gym_bitacora_v1';
-const PROFILE = { height: null, protein: null, sleep: 7, steps: 8000, drinks: 4, cardio: 150 };
+const PROFILE = { height: null, protein: null, kcal: null, kcalAt: 0, sleep: 7, steps: 8000, drinks: 4, cardio: 150 };
 const empty = () => ({ v: 1, days: null, sessions: {}, measures: {}, goal: null, notes: '', lastBackup: 0, log: {}, profile: Object.assign({}, PROFILE) });
 
 /* Anything read from storage or from a backup file goes through these. */
@@ -54,7 +54,7 @@ function cleanSessions(o) {
       const k = cleanId(id); if (!k || !e) return;
       ex[k] = {
         name: txt(e.name, 80), type: ['kg', 'pc', 'chk'].includes(e.type) ? e.type : 'kg', pain: !!e.pain,
-        sets: (Array.isArray(e.sets) ? e.sets : []).slice(0, 30).map(x => ({ kg: num(x && x.kg), reps: num(x && x.reps), done: !!(x && x.done) }))
+        sets: (Array.isArray(e.sets) ? e.sets : []).slice(0, 30).map(x => Object.assign({ kg: num(x && x.kg), reps: num(x && x.reps), done: !!(x && x.done) }, num(x && x.rir) === null ? {} : { rir: Math.min(3, Math.round(num(x.rir))) }))
       };
     });
     out[s.date + '_' + day] = { date: s.date, day, dayName: txt(s.dayName, 40), deload: !!s.deload, ex, updatedAt: Number(s.updatedAt) || 0, startedAt: Number(s.startedAt) || 0, endedAt: Number(s.endedAt) || 0,
@@ -133,22 +133,60 @@ function lastOf(exId, before) {
   const s = list[list.length - 1];
   return s ? { date: s.date, entry: s.ex[exId] } : null;
 }
-/* Weight for next time, from one logged exercise. */
+/* Weights for next time, from one logged exercise. `list` has one weight per set, so a
+   rising staircase (40, 50, 55) comes back as a staircase, and `was` is what was lifted.
+   rir = repetitions left in the tank at the end of a set (3 means 3 or more). */
 function advise(ex, entry) {
   if (!entry) return null;
   const sets = done(entry.sets); if (!sets.length) return null;
-  const w = Math.max(...sets.map(s => num(s.kg) || 0));
-  if (entry.pain) return { kg: w, kind: 'pain', why: 'Marcaste una molestia: no subas. Si sigue, bajá el peso o salteá el ejercicio.' };
-  if (!ex.step) return { kg: w, kind: 'hold', why: 'Este ejercicio no sube solo.' };
-  const full = sets.filter(s => (num(s.kg) || 0) === w && num(s.reps) >= ex.hi).length >= ex.sets;
-  if (full) {
-    if (ex.max && w >= ex.max) return { kg: w, kind: 'top', why: 'Llegaste a tu tope de peso: bajá más lento, pausá 2 segundos o sumá una serie.' };
-    const n = ex.max ? Math.min(ex.max, w + ex.step) : w + ex.step;
-    return { kg: n, kind: 'up', why: 'Sube ' + fmt(n - w) + ' kg porque completaste ' + ex.sets + ' × ' + ex.hi + '.' };
+  const was = sets.map(s => num(s.kg) || 0), w = Math.max(...was);
+  const mixed = was.some(k => k !== w), rising = mixed && was.every((k, i) => !i || k >= was[i - 1]);
+  const tops = sets.filter(s => (num(s.kg) || 0) === w);
+  const plan = (delta, kind, why) => {
+    const list = was.map(k => {
+      const n = ex.max && delta > 0 ? Math.min(Math.max(ex.max, k), k + delta) : k + delta;
+      return Math.max(0, Math.round(n * 100) / 100);
+    });
+    return { kg: Math.max(...list), list: mixed ? list : [list[0]], was: mixed ? was : [w], kind, why };
+  };
+  if (entry.pain) return plan(0, 'pain', 'Marcaste una molestia: no subas. Si sigue, bajá el peso o salteá el ejercicio.');
+  if (!ex.step) return plan(0, 'hold', 'Este ejercicio no sube solo.');
+  /* equal weights: every prescribed set; staircase: the heaviest ones; anything else: all of them */
+  const met = ok => !mixed ? tops.filter(ok).length >= ex.sets : sets.length >= ex.sets && (rising ? tops : sets).every(ok);
+  const full = met(s => num(s.reps) >= ex.hi);
+  const easy = !full && met(s => num(s.rir) === 3 && num(s.reps) >= ex.lo);
+  if (full || easy) {
+    if (ex.max && w >= ex.max) return plan(0, 'top', 'Llegaste a tu tope de peso: bajá más lento, pausá 2 segundos o sumá una serie.');
+    const delta = ex.max ? Math.min(ex.step, ex.max - w) : ex.step;
+    return plan(delta, 'up', 'Sube ' + fmt(delta) + ' kg' + (mixed ? ' en cada serie' : '') +
+      (easy ? ' porque te sobraban 3 repeticiones o más.' : !mixed ? ' porque completaste ' + ex.sets + ' × ' + ex.hi + '.' : rising ? ' porque llegaste a ' + ex.hi + ' en la serie más pesada.' : ' porque llegaste a ' + ex.hi + ' en todas.'));
   }
-  if (w > 0 && sets.filter(s => num(s.reps) < ex.lo).length >= 2)
-    return { kg: Math.max(0, w - ex.step), kind: 'down', why: 'Quedaste debajo de ' + ex.lo + ' repeticiones en varias series: probá con menos.' };
-  return { kg: w, kind: 'hold', why: 'Repetí el peso y buscá más repeticiones, hasta ' + ex.sets + ' × ' + ex.hi + '.' };
+  const short = s => num(s.reps) < ex.lo;
+  if (w > 0 && (rising ? tops.every(short) : sets.filter(short).length >= 2))
+    return plan(-ex.step, 'down', 'Quedaste debajo de ' + ex.lo + ' repeticiones: probá con menos.');
+  return plan(0, 'hold', (!mixed ? 'Repetí el peso y buscá más repeticiones, hasta ' + ex.sets + ' × ' + ex.hi + '.' :
+    'Repetí los pesos: suben cuando llegues a ' + ex.hi + ' repeticiones en ' + (rising ? 'la serie más pesada.' : 'todas.')) +
+    (sets.filter(s => num(s.rir) === 0).length >= 2 ? ' Estás llegando al fallo: tratá de guardarte 1 o 2.' : ''));
+}
+const kgText = list => (list.every(k => k === list[0]) ? [list[0]] : list).map(fmt).join(' · ');
+/* weight planned for set n (from 0), from the last time */
+function planned(ex, n) {
+  const prev = lastOf(ex.id, date), adv = prev && advise(ex, prev.entry);
+  if (!adv) return ex.type === 'pc' ? 0 : null;
+  const list = cur().deload && adv.kind === 'up' ? adv.was : adv.list;
+  return list[Math.min(n, list.length - 1)];
+}
+/* the same, but a change made today on an earlier set carries to the following ones */
+function proposedKg(ex, n) {
+  const sets = cur().ex[ex.id]?.sets || [];
+  if (sets[n] && num(sets[n].kg) !== null) return num(sets[n].kg);
+  const base = planned(ex, n);
+  for (let j = n - 1; j >= 0; j--) {
+    const s = sets[j]; if (!s || !(num(s.reps) > 0) || num(s.kg) === null) continue;
+    const from = planned(ex, j);
+    return base === null || from === null ? num(s.kg) : Math.max(0, Math.round((num(s.kg) + base - from) * 100) / 100);
+  }
+  return base;
 }
 
 /* ---------- UI state ---------- */
@@ -204,26 +242,25 @@ function exCard(ex) {
   }
   const deload = c.deload, want = deload ? Math.ceil(ex.sets / 2) : ex.sets, n = Math.max(want, entry.sets.length);
   const prev = lastOf(ex.id, date), adv = prev ? advise(ex, prev.entry) : null;
-  let target = null;
-  if (adv) target = deload && adv.kind === 'up' ? Math.max(...done(prev.entry.sets).map(s => num(s.kg) || 0)) : adv.kg;
-  if (target === null && ex.type === 'pc') target = 0;
   let h = '<section class="card ex" data-ex="' + ex.id + '"><h3>' + esc(ex.name) + '</h3>' +
-    '<p class="target">' + want + ' series de ' + ex.lo + ' a ' + ex.hi + ' · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>' + howTo(ex) + '<p class="warm" data-warm>' + warmText(ex, num(entry.sets[0]?.kg) ?? target) + '</p>';
+    '<p class="target">' + want + ' series de ' + ex.lo + ' a ' + ex.hi + ' · descanso ' + mmss(ex.rest) + (ex.note ? ' · ' + esc(ex.note) : '') + '</p>' + howTo(ex) + '<p class="warm" data-warm>' + warmText(ex, proposedKg(ex, 0)) + '</p>';
   if (adv) {
     const cls = adv.kind === 'up' && !deload ? 'up' : (adv.kind === 'down' || adv.kind === 'pain' ? 'warn' : '');
     const arrow = deload ? '' : adv.kind === 'up' ? '▲ subiste' : adv.kind === 'down' ? '▼ bajá' : adv.kind === 'pain' ? 'sin subir' : 'igual';
-    h += '<p class="sugg ' + cls + '"><b>' + fmt(target) + ' kg</b>' + arrow + '</p><p class="why">' + esc(deload ? 'Semana de descarga: mitad de series y lejos del fallo.' : adv.why) + '</p>' +
+    const weights = kgText(Array.from({ length: want }, (_, i) => planned(ex, i)));
+    h += '<p class="sugg ' + cls + (weights.includes('·') ? ' long' : '') + '"><b>' + weights + ' kg</b>' + arrow + '</p><p class="why">' + esc(deload ? 'Semana de descarga: mitad de series y lejos del fallo.' : adv.why) + '</p>' +
       '<p class="last">Última vez, ' + nice(prev.date) + ': ' + done(prev.entry.sets).map(s => fmt(num(s.kg) || 0) + ' × ' + fmt(num(s.reps))).join(' · ') + '</p>';
   } else if (ex.type === 'kg') {
     h += '<p class="why">Primera vez: elegí un peso con el que llegues a ' + ex.lo + ' repeticiones y te sobren 2 o 3.</p>';
   }
-  h += '<div class="set head"><span></span><span>' + esc(ex.unit || 'kg') + '</span><span></span><span>repeticiones</span></div>';
+  h += '<div class="set head"><span></span><span>' + esc(ex.unit || 'kg') + '</span><span></span><span>repeticiones</span><span title="Repeticiones que te sobraron">sobran</span></div>';
   for (let i = 0; i < n; i++) {
-    const s = entry.sets[i] || {}, has = num(s.kg) !== null;
+    const s = entry.sets[i] || {}, has = num(s.kg) !== null, rir = num(s.rir);
     const before = prev && done(prev.entry.sets)[i];
     h += '<div class="set"><span>' + (i + 1) + '</span>' +
-      '<input type="text" inputmode="decimal" autocomplete="off" id="kg_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="kg" class="' + (has ? '' : 'sug') + '" value="' + fmt(has ? num(s.kg) : target) + '" aria-label="Peso, serie ' + (i + 1) + '"><span>×</span>' +
-      '<input type="text" inputmode="numeric" autocomplete="off" id="reps_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="reps" value="' + fmt(num(s.reps)) + '" placeholder="' + esc(before ? before.reps : ex.lo + '–' + ex.hi) + '" aria-label="Repeticiones, serie ' + (i + 1) + '"></div>';
+      '<input type="text" inputmode="decimal" autocomplete="off" id="kg_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="kg" class="' + (has ? '' : 'sug') + '" value="' + fmt(proposedKg(ex, i)) + '" aria-label="Peso, serie ' + (i + 1) + '"><span>×</span>' +
+      '<input type="text" inputmode="numeric" autocomplete="off" id="reps_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="reps" value="' + fmt(num(s.reps)) + '" placeholder="' + esc(before ? before.reps : ex.lo + '–' + ex.hi) + '" aria-label="Repeticiones, serie ' + (i + 1) + '">' +
+      '<select id="rir_' + ex.id + '_' + i + '" data-i="' + i + '" data-f="rir" aria-label="Repeticiones que sobraron, serie ' + (i + 1) + '">' + ['', 0, 1, 2, 3].map(v => '<option value="' + v + '"' + ((v === '' ? rir === null : rir === v) ? ' selected' : '') + '>' + (v === '' ? '–' : v === 3 ? '3+' : v) + '</option>').join('') + '</select></div>';
   }
   h += '<p class="record" data-record>' + recordText(ex.id) + '</p><p class="next" data-next>' + nextText(ex, entry) + '</p>' +
     '<div class="foot"><label><input type="checkbox" data-pain ' + (entry.pain ? 'checked' : '') + '> Me molestó (no subir)</label>' +
@@ -253,7 +290,7 @@ function nextText(ex, entry) {
   if (cur().deload || !entry || ex.type === 'chk') return '';
   if (done(entry.sets).length < ex.sets && !entry.pain) return '';
   const a = advise(ex, entry); if (!a) return '';
-  return 'Próxima vez: ' + fmt(a.kg) + ' kg' + (a.kind === 'up' ? ' ▲' : a.kind === 'down' ? ' ▼' : '');
+  return 'Próxima vez: ' + kgText(a.list) + ' kg' + (a.kind === 'up' ? ' ▲' : a.kind === 'down' ? ' ▼' : '');
 }
 function viewTrain() {
   if (!dayById(day)) pickDay();
@@ -336,7 +373,7 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt
 const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 function viewMore() {
   const g = S.profile, pf = (k, label) => '<label>' + label + '<input type="text" inputmode="decimal" id="p_' + k + '" data-profile="' + k + '" value="' + fmt(g[k]) + '" autocomplete="off"></label>';
-  let h = '<div class="card"><h2>Mi perfil y metas</h2><div class="fields">' + pf('height', 'Altura (cm)') + pf('protein', 'Proteína por día (g)') + pf('sleep', 'Horas de sueño') + pf('steps', 'Pasos por día') + pf('cardio', 'Cardio por semana (min)') + pf('drinks', 'Tope de tragos por semana') + '</div></div>';
+  let h = '<div class="card"><h2>Mi perfil y metas</h2><div class="fields">' + pf('height', 'Altura (cm)') + pf('protein', 'Proteína por día (g)') + pf('kcal', 'Calorías por día (kcal)') + pf('sleep', 'Horas de sueño') + pf('steps', 'Pasos por día') + pf('cardio', 'Cardio por semana (min)') + pf('drinks', 'Tope de tragos por semana') + '</div></div>';
   h += '<div class="card"><h2>Aviso en el reloj</h2><label class="check"><input type="checkbox" id="aviso" ' + (notifying() ? 'checked' : '') + '> Avisarme con una notificación cuando termina el descanso</label>' +
     '<p><button type="button" id="avisotest">Probar en 10 segundos</button></p><p id="amsg" class="note" role="status"></p>' +
     '<p class="note">Para que llegue al reloj, abrí Garmin Connect y en las notificaciones activá Bitácora (o Chrome, según cómo aparezca).</p></div>';
@@ -349,7 +386,7 @@ function viewMore() {
     (installPrompt ? '<button type="button" class="primary" id="install">Instalar en este teléfono</button>' : '<p>En Android, con Chrome: menú ⋮ y <b>Instalar aplicación</b> o <b>Agregar a pantalla principal</b>.</p><p>En iPhone, con Safari: botón Compartir y <b>Agregar a inicio</b>.</p>') + '</div>';
   h += '<div class="card"><h2>Pasarle la app a un amigo</h2><p class="note">Le llega la app vacía. Tus datos no viajan.</p><button type="button" id="invite">Compartir el link</button><p id="invmsg" class="note" role="status"></p></div>' +
     '<div class="card"><h2>Mis notas</h2><textarea id="notes" rows="12" maxlength="6000" aria-label="Mis notas" placeholder="Comidas, recordatorios, cosas a cuidar">' + esc(S.notes) + '</textarea></div>' +
-    '<div class="card"><h2>Cómo sube el peso</h2><ul><li>Completás todas las series en el máximo de repeticiones: la próxima sube un escalón, solo en ese ejercicio.</li><li>No llegás al máximo: se repite el peso.</li><li>Dos series o más por debajo del mínimo: propone bajar.</li><li>Marcás “Me molestó”: no sube.</li><li>Tocás el tope de peso: te pide hacerlo más difícil.</li></ul></div>' +
+    '<div class="card"><h2>Cómo sube el peso</h2><ul><li>Mismo peso en todas las series: cuando completás todas en el máximo de repeticiones, la próxima sube un escalón.</li><li>Pesos que van subiendo serie a serie: te repone la misma escalera, y sube entera cuando llegás al máximo en la serie más pesada.</li><li>Si marcás que te sobraron 3 o más en las series que cuentan, sube aunque no hayas llegado al máximo.</li><li>Dos series o más por debajo del mínimo: propone bajar (en escalera, cuando la más pesada queda corta).</li><li>Marcás “Me molestó”: no sube.</li><li>Tocás el tope de peso: te pide hacerlo más difícil.</li></ul></div>' +
     '<div class="card"><h3>Borrar todo</h3><p class="note">Borra rutina, registros y medidas de este teléfono.</p><button type="button" class="danger" id="wipe">Borrar todos los datos</button></div>';
   return h;
 }
@@ -384,11 +421,11 @@ async function sendReport(share) {
   saveFile(f); out.textContent = 'Guardado en Descargas como ' + f.name + '.';
 }
 function csv() {
-  let t = 'fecha;dia;ejercicio;serie;kg;repeticiones;molestia\n';
+  let t = 'fecha;dia;ejercicio;serie;kg;repeticiones;sobraron;molestia\n';
   const names = exNames();
   sessions().forEach(s => Object.entries(s.ex).forEach(([id, e]) => {
     if (e.type === 'chk') return;
-    done(e.sets).forEach((x, i) => { t += [s.date, dayById(s.day)?.name || s.dayName, names[id] || e.name, i + 1, fmt(num(x.kg) || 0), fmt(num(x.reps)), e.pain ? 'si' : ''].join(';') + '\n'; });
+    done(e.sets).forEach((x, i) => { t += [s.date, dayById(s.day)?.name || s.dayName, names[id] || e.name, i + 1, fmt(num(x.kg) || 0), fmt(num(x.reps)), fmt(num(x.rir)), e.pain ? 'si' : ''].join(';') + '\n'; });
   }));
   medidas().forEach(m => { t += m.date + ';medidas;' + BODY.filter(([k]) => m[k] !== undefined).map(([k, label]) => label.toLowerCase() + ' ' + fmt(m[k])).join(';') + '\n'; });
   return t;
@@ -449,7 +486,12 @@ view.addEventListener('input', ev => {
   const el = ev.target;
   if (el.id === 'notes') { S.notes = el.value; save(); return; }
   if (el.dataset.habit && el.type !== 'checkbox') { setHabit(el); return; }
-  if (el.dataset.profile) { const v = num(el.value); S.profile[el.dataset.profile] = v ?? PROFILE[el.dataset.profile]; save(); return; }
+  if (el.dataset.profile) {
+    const k = el.dataset.profile, v = num(el.value);
+    /* changing an existing calorie target starts the two-week wait of the weekly check */
+    if (k === 'kcal' && S.profile.kcal > 1000 && v > 1000 && v !== S.profile.kcal) S.profile.kcalAt = Date.now();
+    S.profile[k] = v ?? PROFILE[k]; save(); return;
+  }
   if (el.dataset.dayfield) { const d = dayById(el.closest('[data-d]').dataset.d); d[el.dataset.dayfield] = el.value; save(); return; }
   if (el.dataset.gfield) {
     const ex = sessionEx()[gym.i], d = draftFor(ex); d[el.dataset.gfield] = num(el.value);
@@ -461,14 +503,20 @@ view.addEventListener('input', ev => {
   if (el.dataset.f === 'kg') {
     el.classList.remove('sug'); el.dataset.own = '1';
     /* the same weight flows down to the sets not filled yet */
-    card.querySelectorAll('input[data-f=kg]').forEach(o => { if (+o.dataset.i > i && !o.dataset.own && !$('reps_' + ex.id + '_' + o.dataset.i).value) o.value = el.value; });
+    const typed = num(el.value), from = planned(ex, i);
+    card.querySelectorAll('input[data-f=kg]').forEach(o => {
+      if (+o.dataset.i <= i || o.dataset.own || $('reps_' + ex.id + '_' + o.dataset.i).value) return;
+      const to = planned(ex, +o.dataset.i);
+      o.value = typed === null || from === null || to === null || to === from ? el.value : fmt(Math.max(0, typed + to - from));
+    });
   }
   mutate(d => {
     const entry = entryOf(d, ex);
     card.querySelectorAll('input[data-f=reps]').forEach(r => {
       const j = +r.dataset.i, k = $('kg_' + ex.id + '_' + j), reps = num(r.value), own = !k.classList.contains('sug');
       while (entry.sets.length <= j) entry.sets.push({ kg: null, reps: null });
-      entry.sets[j] = { kg: reps !== null || own ? num(k.value) : null, reps };
+      const rir = $('rir_' + ex.id + '_' + j).value;
+      entry.sets[j] = Object.assign({ kg: reps !== null || own ? num(k.value) : null, reps }, rir === '' ? {} : { rir: Number(rir) });
     });
   });
   refreshCard(card, ex);
@@ -543,6 +591,16 @@ view.addEventListener('click', ev => {
   if (data.mweek) { muscleWeek = Math.max(0, muscleWeek + Number(data.mweek)); render(); return; }
   if (data.metric) { metric = data.metric; render(); return; }
   if (data.bmetric) { bodyMetric = data.bmetric; render(); return; }
+  if (b.hasAttribute('data-weigh')) {
+    const v = num($('wtoday').value); if (!(v > 20)) return;
+    S.measures[today()] = Object.assign({}, S.measures[today()], { weight: v }); save(); document.activeElement?.blur(); render(); return;
+  }
+  if (data.kcaldone) { if (S.profile.kcal) S.profile.kcal += Number(data.kcaldone); S.profile.kcalAt = Date.now(); save(); render(); return; }
+  if (data.grir) {
+    const d = draftFor(sessionEx()[gym.i]), v = Number(data.grir); d.rir = d.rir === v ? null : v;
+    b.parentElement.querySelectorAll('button').forEach(o => o.setAttribute('aria-pressed', String(Number(o.dataset.grir) === d.rir)));
+    return;
+  }
   if (data.pose) { photoPose = data.pose; photoA = photoB = ''; render(); return; }
   if (b.hasAttribute('data-addphoto')) { $('photo').click(); return; }
   if (data.delphoto) { if (confirm('¿Borrar esta foto?')) photoTx('readwrite', s => s.delete(data.delphoto)).then(paintPhotos); return; }
@@ -645,9 +703,8 @@ function restMessage(ex) {
   const c = cur(), want = e => e.type !== 'chk' && c.deload ? Math.ceil(e.sets / 2) : e.sets;
   const count = e => c.ex[e.id] ? setCount({ type: e.type, sets: c.ex[e.id].sets }) : 0;
   const line = (e, n) => {
-    const input = $('kg_' + e.id + '_' + n), sets = c.ex[e.id]?.sets || [], prev = lastOf(e.id, date);
-    const before = done(sets).pop(), advice = prev && advise(e, prev.entry);
-    const kg = [input && num(input.value), sets[n] && num(sets[n].kg), before && num(before.kg), advice && advice.kg].find(v => typeof v === 'number');
+    const input = $('kg_' + e.id + '_' + n);
+    const kg = (input && num(input.value)) ?? proposedKg(e, n);
     return (kg ? fmt(kg) + ' kg · ' : '') + e.lo + ' a ' + e.hi + ' repeticiones';
   };
   const n = count(ex);
